@@ -17,6 +17,11 @@ python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cu1
 python -m pip install -r requirements-lock.txt
 python -m pip install --no-deps --no-build-isolation -e .
 ```
+最后一行命令是为了把当前目录的 Python 项目以可编辑模式安装到当前环境。如果换到一个从未安装过 PostTrainLab 的环境，直接运行项目脚本时，`from posttrainlab.data.prepare import prepare_main` 通常会报 ModuleNotFoundError，因为 Python 默认找不到 src 下面的包。
+- `--no-deps` 表示跳过项目运行依赖的安装。像 PyTorch、Transformers 这些库，需要提前装好。
+- `--no-build-isolation` 表示直接用当前环境里的构建工具。本项目用 setuptools，所以当前环境里需要已经装好 setuptools。
+- `-e`	--editable 的缩写，表示可编辑安装。对 PostTrainLab 来说，安装后 Python 会直接从项目的 src 目录加载源码，改完 .py 文件后下次运行就能用到。
+- `.`	当前目录。在 PostTrainLab 根目录执行时，pip 会读取这里的 `pyproject.toml`。`pyproject.toml` 是项目需要提供的配置文件。
 
 ```powershell
 python scripts/smoke_test.py
@@ -35,6 +40,7 @@ python scripts/smoke_test.py --device cuda
 ```powershell
 python scripts/download_datasets.py --mode audit
 python scripts/inspect_dataset.py
+python scripts/data_candidates.py  # 可选，生成清洗预览
 ```
 
 选定首版来源后，下载训练子集和官方测试子集，再执行格式转换、清洗、去重和划分。两个准备入口读取本地数据，使用 Qwen Tokenizer 统计正文长度。
