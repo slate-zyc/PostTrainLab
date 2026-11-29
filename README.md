@@ -43,7 +43,7 @@ python scripts/inspect_dataset.py
 python scripts/download_datasets.py --mode train
 python scripts/prepare_sft_data.py --config configs/data_sft.yaml
 python scripts/prepare_preference_data.py --config configs/data_preference.yaml
-python scripts/analyze_data.py --config configs/data_sft.yaml
+python scripts/analyze_data.py --sft-config configs/data_sft.yaml
 ```
 
 清单保存在 `data/manifests/dataset_v1.json`，记录每份 JSONL 的路径、条数和上游来源。报告和待复核样本保存在 `outputs/data_quality/`。数据阶段的离线单元测试可用下面的命令运行。

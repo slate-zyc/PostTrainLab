@@ -7,7 +7,7 @@ seed: 42
 validation_ratio: 0.1
 
 # 应用 Chat Template 后再检查完整训练序列长度。
-max_content_tokens: 1536
+max_content_tokens: 1536       # 经验上限（后续训练大概率还会进一步截断，如 5123）
 near_duplicate_threshold: 97
 tokenizer_id: Qwen/Qwen2.5-0.5B
 tokenizer_revision: 060db6499f32faf8b98477b0a26969ef7d8b9987

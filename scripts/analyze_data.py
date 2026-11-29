@@ -7,7 +7,7 @@
     Train、Validation、Test 文件、数据清单、数据卡和质量报告。
 
 运行方式
-    python scripts/analyze_data.py --config configs/data_sft.yaml
+    python scripts/analyze_data.py
 """
 
 import argparse
@@ -30,11 +30,11 @@ def main() -> None:
         返回 None。构建数据版本，在终端打印版本号和各集合条数。
     """
     parser = argparse.ArgumentParser(description="划分并分析 SFT 与 Preference 数据")
-    parser.add_argument("--config", type=Path, default=PROJECT_DIR / "configs" / "data_sft.yaml")
+    parser.add_argument("--sft-config", type=Path, default=PROJECT_DIR / "configs" / "data_sft.yaml")
     parser.add_argument("--preference-config", type=Path, default=PROJECT_DIR / "configs" / "data_preference.yaml")
     args = parser.parse_args()
     # 两份配置一起交给发布流程，便于在不同数据源之间统一检查重复 Prompt。
-    configs = {"sft": read_yaml(args.config), "preference": read_yaml(args.preference_config)}
+    configs = {"sft": read_yaml(args.sft_config), "preference": read_yaml(args.preference_config)}
     result = build_dataset_version(PROJECT_DIR, configs)
     print(f"数据版本 {result['version']}")
     for kind, dataset in result["datasets"].items():

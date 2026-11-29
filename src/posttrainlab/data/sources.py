@@ -103,6 +103,14 @@ def write_jsonl(path: Path, rows) -> None:
     write_text(path, text)
 
 
+def write_pretty_json(path: Path, rows):
+    """美化 json 格式，便于人工核查.
+
+    生成一条 json，而不是标准的 jsonl 格式
+    """
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(rows, f, ensure_ascii=False, indent=2)
+
 # ============================================================
 # 原始数据：Hugging Face 流式抽样 → 固定本地 JSONL
 # ============================================================

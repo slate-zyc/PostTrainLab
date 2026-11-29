@@ -10,7 +10,7 @@
 import random
 from collections import defaultdict
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz      # 字符串模糊匹配库， fuzz 为相似度评分模块
 
 from posttrainlab.data.schema import normalize_prompt
 
@@ -64,8 +64,8 @@ class PromptIndex:
             返回 None。self.exact 负责精确查找，self.buckets 负责缩小近似候选。
         """
         self.threshold = threshold
-        self.exact: dict[str, str] = {}
-        self.buckets: dict[tuple[str, str], list[str]] = defaultdict(list)
+        self.exact: dict[str, str] = {}     # 键是规范化后的文本，值是样本 ID（字符串）
+        self.buckets: dict[tuple[str, str], list[str]] = defaultdict(list)      # 键是 signature() 产出的锚点（eg: ("prefix", text[:16])），值是规范化文本列表
 
     def find(self, text: str) -> tuple[str, str, float] | None:
         """检查一条 Prompt 是否与已保留样本重复。
@@ -77,14 +77,17 @@ class PromptIndex:
             先找规范化文本完全相同的样本，再检查共用首部或尾部的候选。
         """
         normalized = normalize_prompt(text)
+        # 精确查找
         if normalized in self.exact:
             return "exact_prompt_duplicate", self.exact[normalized], 100.0
         # 同一个候选可能同时匹配首部和尾部，先合并再计算相似度。
+        # dict.fromkeys() 是 Python 字典的类方法，用来快速创建一个新字典：把可迭代对象中的元素作为键，所有键统一映射到同一个值（默认是 None）。
         candidates = dict.fromkeys(
             other for anchor in signature(normalized) for other in self.buckets.get(anchor, [])
         )
         for other in candidates:
-            score = fuzz.ratio(normalized, other, score_cutoff=self.threshold)  # 相似度范围为 0–100
+            score = fuzz.ratio(normalized, other, score_cutoff=self.threshold)  # 用 RapidFuzz 计算两段规范化文本的相似度，相似度范围为 0–100
+            # score_cutoff=self.threshold：低于阈值时 RapidFuzz 直接返回 0
             if score:
                 return "near_prompt_duplicate", self.exact[other], round(score, 2)
         return None
@@ -111,10 +114,10 @@ def split_datasets(inputs: dict, configs: dict) -> tuple[dict, list[dict]]:
     """联合保留测试题、剔除重复问题，再划分训练与验证集。
 
     输入
-        inputs[kind][split] 是 SFT 和 Preference 的官方 train、test 样本列表。
-        configs 包含近似去重阈值、随机种子和验证集比例。
+        inputs[kind][split] 是 SFT 和 Preference 的官方 train、test 样本列表（report.py 使用中间数据）。
+        configs["sft"]、configs["preference"] 包含近似去重阈值、随机种子和验证集比例。
     输出
-        返回 (outputs, duplicates)。outputs 按数据类型和新拆分存放样本，
+        返回 (outputs, duplicates)。outputs 按数据类型和新拆分存放样本，去重且加入验证集，
         duplicates 记录被剔除样本、匹配对象、原因和分数。
 
     实现思路
@@ -123,12 +126,12 @@ def split_datasets(inputs: dict, configs: dict) -> tuple[dict, list[dict]]:
     """
     kinds = ("sft", "preference")
     threshold = min(configs[kind]["near_duplicate_threshold"] for kind in kinds)  # 跨数据源使用统一阈值，取两个设置中较低的值
-    index = PromptIndex(threshold)
+    index = PromptIndex(threshold)      # 实例化，全局共用的去重索引，SFT 与 Preference 之间的样本会互相去重
     outputs = {kind: {"train": [], "test": []} for kind in kinds}
-    duplicates = []
+    duplicates = []     # 记录所有因去重被剔除样本的列表，每个元素是一个 dict
 
     # 先收两个官方测试集，再收训练集。撞到测试题的训练记录会被移除。
-    for split in ("test", "train"):
+    for split in ("test", "train"):     # test 必须先于 train 处理，因为在前面的先 .add
         for kind in kinds:
             for row in inputs[kind][split]:
                 text = prompt_text(row)
@@ -141,6 +144,7 @@ def split_datasets(inputs: dict, configs: dict) -> tuple[dict, list[dict]]:
                     })
                     continue
 
+                # else 部分，即没有被去重才执行
                 index.add(text, row["id"])
                 outputs[kind][split].append(row)
 
