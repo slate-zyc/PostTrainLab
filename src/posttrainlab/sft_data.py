@@ -16,7 +16,7 @@ from posttrainlab.data.sources import read_jsonl
 
 
 IGNORE_INDEX = -100
-TURN_END = "<|im_end|>"
+TURN_END = "<|im_end|>"     # Qwen2.5 tokenizer.eos_token
 
 
 # ============================================================
@@ -24,35 +24,47 @@ TURN_END = "<|im_end|>"
 # ============================================================
 
 def encode_sft_example(messages: list[dict], tokenizer, max_length: int) -> tuple[dict, bool]:
-    """将一条对话转换为带回答标签的模型输入。
+    """将 一条对话转 换为带回答标签的模型输入。
 
     输入
         messages 是可选 system 与多轮 user、assistant 消息。
         tokenizer 使用 Qwen2.5 的官方 Chat Template，max_length 限制实际输入长度。
     输出
-        返回 (features, truncated)。features 包含输入 ID、注意力掩码和标签。
+        返回 (features, truncated)。features 包含 input_ids、attention_mask、labels。truncated 表示是否发生截断。
         每轮 Assistant 正文及结束符有标签，角色头、用户和系统消息设为 -100。
     """
     # --- 步骤 1: 渲染整段对话，再用 Assistant 生成提示确定每轮回答的起点 ---
-    rendered = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=False)
-    answer_spans = []
+
+    # transformers 5.0 及以上版本，tokenize=True 的默认返回类型统一为了 BatchEncoding；tokenize=True 的返回类型是字符串
+    # 除此之外还受 return_dict 参数和 return_tensor 参数控制
+    # - 如果显式设置 return_dict=False，即使 tokenize=True，方法也会尝试直接返回 input_ids（通常是 list 或 tensor），而不是完整的字典封装。
+    # - return_dict=True 或默认：返回完整的 BatchEncoding 对象
+    # - return_tensors 的作用是指定返回的张量类型（框架），但它仅在 tokenize=True 时生效。如果 tokenize=False，此参数会被忽略。
+    rendered = tokenizer.apply_chat_template(
+        messages,
+        tokenize=False,                 # 是否分词，返回 token ids（这里直接返回字符串，不直接分词）
+        add_generation_prompt=False     # 是否在末尾加上 assistant 开始回答所需的标记（这里整段对话已经完整）
+    )
+
+    answer_spans = []   # 收集每个 assistant 回答在 rendered 中的字符区间 (start, end)
     for index, message in enumerate(messages):
         if message["role"] == "assistant":
+            # 每个 assistant 之前的 user 和 assistant 都算 prefix
             prefix = tokenizer.apply_chat_template(messages[:index], tokenize=False, add_generation_prompt=True)
             answer = message["content"] + TURN_END
             if not rendered.startswith(prefix + answer):
                 raise ValueError("Qwen2.5 Chat Template 的 Assistant 边界与预期不一致")
-            answer_spans.append((len(prefix), len(prefix) + len(answer)))
+            answer_spans.append((len(prefix), len(prefix) + len(answer)))   # 字符串长度而非 token 长度（还未分词）
 
     # --- 步骤 2: 一次分词并右截断，避免单独分词时边界的 token 发生变化 ---
     encoded = tokenizer(
         rendered,
-        add_special_tokens=False,  # Chat Template 已加入角色和结束标记
-        return_offsets_mapping=True,  # 将每个 token 映射回渲染文本中的字符区间
-        truncation=True,
+        add_special_tokens=False,       # Chat Template 已加入角色和结束标记
+        return_offsets_mapping=True,    # 让 tokenizer 返回每个 token 对应的字符区间 (left, right)，用于把字符区间映射到 token
+        truncation=True,                # 默认 truncation_side="right"
         max_length=max_length,
-    )
-    offsets = encoded.pop("offset_mapping")
+    )   # 返回 BatchEncoding 对象，继承自字典，一般默认包含 input_ids 和 attention_mask，其他由参数或分词器、任务类型控制
+    offsets = encoded.pop("offset_mapping")     # 把 offset_mapping 从 encoded 中取出并删除，因为最终 Dataset 不需要它；encoded 只保留模型输入字段。
 
     # --- 步骤 3: 只监督回答区间中的 token，截断时保留实际出现的结束符 ---
     encoded["labels"] = [
@@ -60,6 +72,8 @@ def encode_sft_example(messages: list[dict], tokenizer, max_length: int) -> tupl
         for token_id, (left, right) in zip(encoded["input_ids"], offsets, strict=True)
     ]
     return dict(encoded), offsets[-1][1] < len(rendered)
+    # dict(encoded) 含 input_ids、attention_mask、labels
+    # offsets[-1][1] 是最后一个 token 在原文中的字符结束位置；若它小于 len(rendered)，说明原文末尾还有字符没被编码，即发生了右截断。
 
 
 # ============================================================
@@ -81,7 +95,9 @@ def load_sft_dataset(
     if seed is not None:
         Random(seed).shuffle(rows)  # 用相同顺序取前缀，保证不同规模实验的样本嵌套
 
-    features = []
+    features = []   # 最终可训练样本列表 list[dict]: input_ids、attention_mask、labels
+    # 已扫描的行数（包括被跳过的）；发生截断的行数；截断后没有任何监督 token 而被跳过的行数；
+    # 所有保留样本的 input_ids 总长度；所有保留样本中被监督的 token 总数
     scanned = truncated = no_answer = input_tokens = answer_tokens = 0
     for row in rows:
         encoded, was_truncated = encode_sft_example(row["messages"], tokenizer, max_length)
@@ -110,3 +126,4 @@ def load_sft_dataset(
         "supervised_tokens": answer_tokens,
     }
     return Dataset.from_list(features), stats
+    # 把 list[dict] 转成 Hugging Face Dataset，每个 dict 的键自动成为列（input_ids、attention_mask、labels）

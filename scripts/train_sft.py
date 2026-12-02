@@ -7,7 +7,7 @@
     独立运行目录中的 Adapter、Tokenizer、损失日志、曲线和运行记录。
 
 运行方式
-    python scripts/train_sft.py --config configs/sft.yaml
+    python scripts/train_sft.py (--config configs/sft.yaml)
 """
 
 import argparse
