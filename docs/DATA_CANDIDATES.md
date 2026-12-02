@@ -15,7 +15,13 @@
 - UltraFeedback 的首批 120 条中有 119 条通过共同 Prompt 与偏好对检查，1 条的两份回答相同。通过的 119 条中，99 条 chosen 分数更高，20 条分数持平。清洗保留来源的 chosen/rejected 标签和原始分数，便于单独复核持平项。
 - HH-RLHF 的 helpful-base 已抽取 120 条，每条含 chosen、rejected 两个对话字符串。转换该数据需要先按对话角色解析，两份首版训练子集使用上表中的优先来源。
 
-以上核对记录用于筛查结构问题。样本文本与逐条复核入口位于 `outputs/data_quality/candidates/`。
+以上核对记录用于筛查结构问题。候选样本文本位于 `outputs/data_quality/candidates/`。候选样本的结构复核见 [数据阶段复查](JUDGE_REVIEW.md)。
+
+## 候选复查
+
+从 UltraFeedback 的 120 条候选中，本轮选出 `score_chosen == score_rejected` 且两份回答不同的全部 20 对做盲审。这里的同分指数据源保存的原始评分。盲审结果为 8 对支持来源 Chosen、10 对支持来源 Rejected、2 对平局。同分样本中也能发现指令格式或事实正确性差异。逐条裁决见复核报告的「UltraFeedback 候选分数持平项」。
+
+HH-RLHF 第 95 条的两个末轮前缀存在历史消息差异。OASST1 的单条采样存在父节点缺失，重建会话前需要取得相应的对话路径。
 
 ## 正文 Token 抽样
 

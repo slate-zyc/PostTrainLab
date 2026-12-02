@@ -1,0 +1,25 @@
+# 从本地正式 SFT 结果初始化 Reward Model。
+model:
+  name_or_path: Qwen/Qwen2.5-0.5B
+  revision: 060db6499f32faf8b98477b0a26969ef7d8b9987
+  sft_adapter: outputs/models/sft/v1-e2-clean-5000/adapter
+  lora_dropout: 0.0  # 同一对里的两条输入共用评分函数，关掉 LoRA Dropout 便于比较。
+
+data:
+  manifest: data/manifests/dataset_v1.json
+  max_length: 512  # Chosen 和 Rejected 各自的序列上限。
+
+# 训练 batch 按偏好对计数。2 对包含 4 条实际序列，累积 4 个 batch 后更新。
+training:
+  seed: 42
+  learning_rate: 0.0001
+  num_train_epochs: 1
+  per_device_train_batch_size: 2
+  per_device_eval_batch_size: 4
+  gradient_accumulation_steps: 4
+  activation_checkpointing: false
+  warmup_steps: 0.03  # 小数表示占总更新步数的比例。
+  weight_decay: 0.0
+  logging_steps: 10
+
+output_dir: outputs/models/reward

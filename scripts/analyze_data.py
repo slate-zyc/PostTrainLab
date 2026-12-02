@@ -25,7 +25,7 @@ def main() -> None:
     """从命令行读取两份数据配置并运行发布流程。
 
     输入
-        --config 指定 SFT 配置，--preference-config 指定偏好配置。
+        --sft-config 指定 SFT 配置，--preference-config 指定偏好配置。
     输出
         返回 None。构建数据版本，在终端打印版本号和各集合条数。
     """

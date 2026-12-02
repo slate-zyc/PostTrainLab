@@ -4,7 +4,7 @@ PostTrainLab 是一个面向通用指令遵循和回答质量的小模型后训�
 
 ## 项目进度
 
-已完成 v1 数据准备、离线 Tiny SFT 验证和 Qwen2.5-0.5B LoRA 训练。本机完成 E1 清洗对照和 E2 的 2K／5K 数据规模对照。
+已完成 v1 数据准备、离线 Tiny SFT 验证和 Qwen2.5-0.5B LoRA 训练。本机完成 E1 清洗对照、E2 的 2K／5K 数据规模对照，以及 Reward Model 的 E3 三组训练和独立评测。
 
 ## 环境与运行
 
@@ -151,6 +151,91 @@ if ($LASTEXITCODE -ne 0) { throw 'SFT 同题生成失败' }
 [SFT 实验记录](docs/SFT_RESULTS.md) 的表格和案例分析是另行整理的。表格取数于各组的 `run.json`、`metrics.json` 和 E1 的 `data.json`，案例分析根据 `answers.jsonl` 中对应样本的回答逐项整理。
 
 核对复现时可先检查各组训练条数、更新步数，以及评测的 20 个题目 ID 和 120 条生成回答。绝对路径、时间戳、耗时和显存随运行环境变化，GPU 复跑的损失也可能有少量差异。
+
+## Reward Model 训练与 E3
+
+评分模型使用 `configs/reward.yaml`。先按 SFT 的固定版本加载 Qwen2.5-0.5B，再从 `outputs/models/sft/v1-e2-clean-5000/adapter/` 载入 LoRA 张量，在骨干上加一个新初始化的标量评分头 `score`。正式跑次固定种子 42，训练 1 轮，每批 2 个偏好对，梯度累积 4 次，学习率为 0.0001，每个分支最多 512 个 token。三个模型都用 v1 偏好验证集的前 128 对选检查点，再用完整的独立测试集比较。
+
+### 1. 准备 E3 清洗对照
+
+先按上面的数据和 SFT 步骤生成 `data/manifests/dataset_v1.json`、原始 UltraFeedback 缓存及 `v1-e2-clean-5000` Adapter。在项目根目录运行以下 PowerShell 命令。
+
+```powershell
+$outputRoot = 'outputs'
+$ablationDir = "$outputRoot/reward_ablation/v1-protocol"
+$modelDir = "$outputRoot/models/reward"
+$logDir = "$outputRoot/logs/reward-experiments-v1"
+$evalDir = "$outputRoot/reward_evaluation/v1-e3"
+python -B -u -X utf8 scripts/prepare_reward_ablation.py --manifest data/manifests/dataset_v1.json --samples 1000 --output-dir $ablationDir
+if ($LASTEXITCODE -ne 0) { throw 'E3 数据准备失败' }
+```
+
+| `$ablationDir` 下的文件 | 来源 |
+| --- | --- |
+| `uncleaned.jsonl` | 脚本从原始训练拆分排除与固定验证集和测试集重叠的 Prompt，再取样 1,000 对。保留原始回答文本。 |
+| `cleaned.jsonl` | 脚本通过同一批来源 ID 回查 v1 清洗后的偏好训练集，得到 970 对。 |
+| `data.json` | 脚本记录源文件和评测集路径、抽样种子、去重阈值和各阶段条数。 |
+
+### 2. 训练三组评分 Adapter
+
+同一 PowerShell 会话中继续运行。清洗前等量组使用清洗后实际进入训练的对数，仍从第一个步骤生成的 `uncleaned.jsonl` 固定顺序取样。若要保留已有实验，第一步将 `$outputRoot` 改为新路径。训练脚本要求每个跑次子目录尚未存在，准备和评测脚本会重写目标目录内的同名文件。首次运行由 Hugging Face 下载 Base 和 Tokenizer，缓存已就绪时可在当前会话设置 `$env:HF_HUB_OFFLINE = '1'` 和 `$env:HF_DATASETS_OFFLINE = '1'`。
+
+```powershell
+$commonArgs = @('--config', 'configs/reward.yaml', '--device', 'cuda', '--eval-samples', '128')
+$runs = [ordered]@{
+    'v1-e3-cleaned'           = 'cleaned.jsonl'
+    'v1-e3-uncleaned'         = 'uncleaned.jsonl'
+    'v1-e3-uncleaned-matched' = 'uncleaned.jsonl'
+}
+New-Item -ItemType Directory -Path $logDir -Force -ErrorAction Stop | Out-Null
+foreach ($run in $runs.Keys) {
+    $trainArgs = @('--train-file', "$ablationDir/$($runs[$run])")
+    if ($run -eq 'v1-e3-uncleaned-matched') {
+        $matched = (Get-Content "$modelDir/v1-e3-cleaned/run.json" -Raw | ConvertFrom-Json).train.rows
+        $trainArgs += @('--train-samples', "$matched")
+    }
+    python -B -u -X utf8 scripts/train_reward.py @commonArgs --output-dir "$modelDir/$run" @trainArgs 2>&1 |
+        ForEach-Object { "$_" } | Tee-Object -FilePath "$logDir/$run.log"
+    if ($LASTEXITCODE -ne 0) { throw "Reward Model 训练失败：$run" }
+}
+```
+
+`$logDir` 下的 `v1-e3-cleaned.log`、`v1-e3-uncleaned.log` 和 `v1-e3-uncleaned-matched.log` 由 PowerShell 的 `Tee-Object` 写入，记录终端训练和验证输出。
+
+| 每个 `$modelDir/<run>/` 下的文件 | 来源 |
+| --- | --- |
+| `run.json` | 训练脚本记录配置、SFT Adapter、数据来源、实际编码条数和环境。 |
+| `metrics.json`、`loss.png` | 训练脚本整理 Trainer 日志、最佳验证损失、耗时和显存，并绘制训练与验证损失。 |
+| `trainer_state.json` | Trainer 导出的步数、日志及最佳检查点路径。 |
+| `adapter/adapter_model.safetensors`、`adapter/adapter_config.json` | PEFT 导出的最佳 LoRA 权重、标量评分头和加载配置。 |
+| `adapter/tokenizer.json`、`adapter/tokenizer_config.json`、`adapter/chat_template.jinja` | Trainer 随 Adapter 保存的 Tokenizer、配置和 Qwen 聊天模板。 |
+| `adapter/training_args.bin`、`adapter/README.md` | Trainer 保存的训练参数和 PEFT 自动生成的模型卡。 |
+| `checkpoint-122/` 或 `checkpoint-125/` | Trainer 在轮末保存的检查点，命名数字为优化器更新步数。包含与 `adapter/` 对应的七个文件，以及 `optimizer.pt`、`scheduler.pt`、`rng_state.pth`、`trainer_state.json`。三组分别为 122、125、122 步。 |
+
+### 3. 独立重载并评测
+
+评测在新进程中逐个加载已保存的评分 Adapter，对验证过输入一致的 593 对测试样本分别打分，共写出 1,779 条逐对模型分数。评测以可见的回答正文 token 统计长度，记录 `Chosen 分数 − Rejected 分数`。分差严格大于 0 才计为正确，同分单列统计。
+
+```powershell
+$adapters = @($runs.Keys | ForEach-Object { "$modelDir/$_/adapter" })
+python -B -u -X utf8 scripts/evaluate_reward.py --config configs/reward.yaml --checkpoint @adapters --device cuda --batch-size 4 --output-dir $evalDir
+if ($LASTEXITCODE -ne 0) { throw 'Reward Model 评测失败' }
+```
+
+| `$evalDir` 下的文件 | 来源 |
+| --- | --- |
+| `metrics.json` | 评测脚本汇总公共设置、逐模型准确率、损失、分差、类别及长度统计。 |
+| `scores.jsonl` | 评测脚本逐模型逐对保存样本 ID、两侧得分、分差、有效回答长度和排序结果。 |
+| `errors.jsonl` | 评测脚本对每个模型最多保存 10 条分差最小的误判，附上原测试题和两侧原文。 |
+| `reward_diagnostics.png` | 评测脚本用逐对分数绘制两侧得分、分差分布和分数与长度的关系。 |
+
+[Reward Model 实验记录](docs/REWARD_RESULTS.md) 根据 `data.json`、各组 `run.json` 和 `metrics.json` 汇总对照结果，案例分析根据 `errors.jsonl` 和原测试文本整理。
+
+代码入口分别是 `scripts/prepare_reward_ablation.py`、`scripts/train_reward.py` 和 `scripts/evaluate_reward.py`。核心实现中，`src/posttrainlab/reward_data.py` 负责编码和组批，`src/posttrainlab/reward.py` 负责加载、训练和保存，`src/posttrainlab/reward_eval.py` 负责评测。`tests/test_reward.py` 用真实 Qwen Tokenizer 和可手算的分数检查截断、补位、排序损失、梯度累积与同分口径。
+
+## 阶段复核
+
+评分规约记录了 A/B 匿名流程、评分维度和逐条判定格式。阶段复核使用已经生成的 SFT 同题回答、RM 误判记录和数据质量样本。报告由 Codex 逐条复核并整理，包含 SFT 的 60 组对照、RM 的 18 个去重案例、UltraFeedback 的 20 个同分异答，以及数据清洗复算。报告最后说明各表如何从原始 ID 对回输入。 [评分规约](judge_prompt.md) · [阶段复核记录](docs/JUDGE_REVIEW.md)
 
 ## 实验主线
 

@@ -7,7 +7,7 @@
     清洗前训练用 JSONL 和对照数据记录。
 
 运行方式
-    python scripts/prepare_sft_ablation.py --samples 384 --output-dir "outputs/sft_ablation/v1_protocol"
+    python scripts/prepare_sft_ablation.py --samples 384 --output-dir "outputs/sft_ablation/v1-protocol"
 """
 
 import argparse
