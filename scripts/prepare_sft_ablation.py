@@ -7,7 +7,7 @@
     清洗前训练用 JSONL 和对照数据记录。
 
 运行方式
-    python scripts/prepare_sft_ablation.py
+    python scripts/prepare_sft_ablation.py --samples 384 --output-dir "outputs/sft_ablation/v1_protocol"
 """
 
 import argparse
@@ -38,7 +38,7 @@ def prepare_uncleaned(manifest_path: Path, output_dir: Path, threshold: float, s
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     sft = manifest["datasets"]["sft"]
     raw = sft["raw_sources"]["train"]
-    held_out = PromptIndex(threshold)
+    held_out = PromptIndex(threshold)       # 实例化
     for split in ("validation", "test"):
         for row in read_jsonl(PROJECT_DIR / sft["splits"][split]["file"]):
             held_out.add(prompt_text(row), row["id"])
@@ -56,6 +56,7 @@ def prepare_uncleaned(manifest_path: Path, output_dir: Path, threshold: float, s
             invalid_dialogue += 1
             continue
 
+        # 排除与评测集重叠的样本
         # 索引只含固定验证和测试题，训练组内部重复在清洗前对照中保留。
         if held_out.find(prompt_text(row)):
             evaluation_overlap += 1
@@ -75,7 +76,7 @@ def prepare_uncleaned(manifest_path: Path, output_dir: Path, threshold: float, s
     if not cleaned:
         raise ValueError("原始实验子集没有对应的清洗后训练样本")
 
-    output_dir.mkdir(parents=True, exist_ok=False)
+    output_dir.mkdir(parents=True, exist_ok=True)
     write_jsonl(output_dir / "uncleaned.jsonl", rows)
     write_jsonl(output_dir / "cleaned.jsonl", cleaned)
     write_json(output_dir / "data.json", {
@@ -86,8 +87,8 @@ def prepare_uncleaned(manifest_path: Path, output_dir: Path, threshold: float, s
         "uncleaned_rows": len(rows),
         "cleaned_rows": len(cleaned),
         "seed": seed,
-        "invalid_dialogue": invalid_dialogue,
-        "evaluation_overlap": evaluation_overlap,
+        "invalid_dialogue": invalid_dialogue,       # 格式不符合（消息角色顺序、是否以 Assistant 结尾）
+        "evaluation_overlap": evaluation_overlap,   # 与验证集和测试集重复
         "cleaned": sft["splits"]["train"],
         "held_out": {split: sft["splits"][split] for split in ("validation", "test")},
     })

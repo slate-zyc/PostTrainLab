@@ -17,7 +17,7 @@ from pathlib import Path
 from random import Random
 
 import torch
-from peft import PeftModel
+from peft import PeftModel      # 用来把训练好的 adapter 加载到基础模型上
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from posttrainlab.data.sources import PROJECT_DIR, read_jsonl, read_yaml, write_json, write_jsonl
@@ -50,7 +50,8 @@ def select_cases(path: Path, count: int, seed: int) -> list[dict]:
     return cases
 
 
-@torch.inference_mode()
+@torch.inference_mode()     # 关闭梯度跟踪
+# 与 with torch.no_grad(): 用途相似，但 inference_mode 是更专门的推理模式，限制也更严格。
 def generate_answers(model, tokenizer, cases: list[dict], max_new_tokens: int, batch_size: int) -> list[str]:
     """用同一组贪心解码参数生成所有 Prompt 的回答。
 
@@ -63,16 +64,28 @@ def generate_answers(model, tokenizer, cases: list[dict], max_new_tokens: int, b
     answers = []
     eos_ids = [tokenizer.convert_tokens_to_ids(TURN_END), tokenizer.eos_token_id]
     for start in range(0, len(cases), batch_size):
-        prompts = [case["messages"] for case in cases[start : start + batch_size]]
+        prompts = [case["messages"] for case in cases[start: start + batch_size]]
+
         inputs = tokenizer.apply_chat_template(
-            prompts, add_generation_prompt=True, tokenize=True, padding=True, return_dict=True, return_tensors="pt",
+            prompts,
+            add_generation_prompt=True,
+            tokenize=True,
+            padding=True,
+            return_dict=True,
+            return_tensors="pt",
         ).to(model.device)
+
         outputs = model.generate(
-            **inputs, max_new_tokens=max_new_tokens, do_sample=False, eos_token_id=eos_ids,
-            pad_token_id=tokenizer.pad_token_id, use_cache=True,
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            do_sample=False,        # 贪心解码
+            eos_token_id=eos_ids,
+            pad_token_id=tokenizer.pad_token_id,
+            use_cache=True,
         )
+
         # generate 返回输入和新 token，按 batch 补齐后的宽度切出回答。
-        answers.extend(tokenizer.batch_decode(outputs[:, inputs["input_ids"].shape[1] :], skip_special_tokens=True))
+        answers.extend(tokenizer.batch_decode(outputs[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True))
     return answers
 
 
@@ -91,6 +104,7 @@ def main() -> None:
     """
     parser = argparse.ArgumentParser(description="比较 Base 和 SFT Adapter 的固定测试回答")
     parser.add_argument("--config", type=Path, default=PROJECT_DIR / "configs/sft.yaml")
+    # nargs="+" 表示至少接收一个参数，可以接收多个
     parser.add_argument("--adapter", type=Path, nargs="+", required=True)
     parser.add_argument("--count", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
@@ -114,6 +128,7 @@ def main() -> None:
 
     tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision, token=False, trust_remote_code=False)
     tokenizer.padding_side = "left"  # decoder-only 批量生成从末端有效 token 继续预测
+
     base = AutoModelForCausalLM.from_pretrained(
         model_id, revision=revision, dtype=dtype, token=False, trust_remote_code=False,
     ).to(device).eval()
@@ -125,17 +140,21 @@ def main() -> None:
         case["adapters"] = []
     print(f"Base 已生成 {len(answers)} 条", flush=True)
 
+    # 加载 LoRA Adapter 并生成回答
     for adapter in args.adapter:
         model = PeftModel.from_pretrained(base, adapter).eval()
+
         answers = generate_answers(model, tokenizer, cases, args.max_new_tokens, args.batch_size)
         for case, answer in zip(cases, answers, strict=True):
             case["adapters"].append({"path": str(adapter), "answer": answer})
+
         base = model.unload()  # 释放当前 Adapter，保留同一份未合并的 Base
+
         print(f"{adapter} 已生成 {len(answers)} 条", flush=True)
 
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     output = args.output_dir or PROJECT_DIR / "outputs/sft_evaluation" / stamp
-    output.mkdir(parents=True, exist_ok=False)
+    output.mkdir(parents=True, exist_ok=True)
     write_jsonl(output / "answers.jsonl", cases)
     write_json(output / "evaluation.json", {
         "model": model_config,

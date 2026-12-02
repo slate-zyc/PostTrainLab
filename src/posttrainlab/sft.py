@@ -93,7 +93,7 @@ def train_sft(
         torch.cuda.reset_peak_memory_stats()  # 从加载本轮模型前开始统计 CUDA 显存峰值
 
     base = AutoModelForCausalLM.from_pretrained(
-        model_id,
+        model_id,           # 下载的模型在 C:\Users\dell\.cache\huggingface\hub\models--Qwen--Qwen2.5-0.5B
         revision=revision,  # 复跑和重载 Adapter 时使用同一版本的 Base
         dtype=dtype,
         token=False,
@@ -107,12 +107,15 @@ def train_sft(
         revision=revision,  # 将 Base 提交写入 Adapter 配置
         **config["lora"],  # rank、缩放(lora_alpha)、lora_dropout 和目标层(target_modules)统一从 YAML 读取
     )
+    # 沿用 PEFT 的默认 LoRA 初始化。在给 q_proj 和 v_proj 加上 LoRA 时，矩阵 A 用 Kaiming 均匀分布随机初始化，B 全部初始化为 0
+    # 如果 A 和 B 都从 0 开始，两边的梯度都会是 0。
+
     model = get_peft_model(base, lora)  # 冻结 Base 权重，在目标层添加可训练的低秩矩阵
     trainable, total = model.get_nb_trainable_parameters()      # 返回 (可训练数, 总数)
     model.print_trainable_parameters()  # 打印模型中可训练参数、总参数及其比例,便于确认 LoRA 生效且比例合理（通常 < 1%）
 
     # --- 步骤 4: 配置批次补位、Trainer 和检查点 ---
-    output_dir.mkdir(parents=True, exist_ok=False)  # 每次运行使用独立目录
+    output_dir.mkdir(parents=True, exist_ok=True)  # 每次运行使用独立目录
     collator = DataCollatorForSeq2Seq(
         tokenizer=tokenizer,  # 按当前批次的最长序列动态补位
         label_pad_token_id=IGNORE_INDEX,  # 补位标签为 -100，交叉熵忽略这些位置
