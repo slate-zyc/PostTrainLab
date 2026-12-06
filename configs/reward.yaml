@@ -7,7 +7,7 @@ model:
 
 data:
   manifest: data/manifests/dataset_v1.json
-  max_length: 512  # Chosen 和 Rejected 各自的序列上限。
+  max_length: 512  # Chosen 和 Rejected 各自的序列上限，包括 prompt，后续分别送入奖励模型。
 
 # 训练 batch 按偏好对计数。2 对包含 4 条实际序列，累积 4 个 batch 后更新。
 training:

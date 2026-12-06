@@ -219,7 +219,7 @@ def evaluate_reward(
     # 步骤二：逐个从磁盘重载检查点，并以首个检查点的编码作为比较基准。
     reference_encoding = None
     for checkpoint in checkpoints:
-        model, tokenizer = load_reward_model(config, checkpoint, device)
+        model, tokenizer = load_reward_model(config, checkpoint, device)    # 评估模式
         dataset, test_stats = load_reward_dataset(test_path, tokenizer, config["data"]["max_length"], eval_samples)
         encoding = dataset.to_dict()  # 核对样本顺序、两侧 token 和截断长度均一致。
         if reference_encoding is None:

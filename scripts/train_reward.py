@@ -7,7 +7,13 @@ Reward Model 训练入口，对成对的 Chosen 和 Rejected 训练标量评分�
     本次运行目录中的模型、指标、损失图和运行记录。
 
 运行方式
-    python scripts/train_reward.py --config configs/reward.yaml --device cuda
+    $outputRoot = 'outputs'
+    $ablationDir = "$outputRoot/reward_ablation/v1-protocol"
+    $modelDir = "$outputRoot/models/reward"
+    python scripts/train_reward.py --eval-samples 128 --output-dir "$modelDir/v1-e3-cleaned" --train-file "$ablationDir/cleaned.jsonl"
+    python scripts/train_reward.py --eval-samples 128 --output-dir "$modelDir/v1-e3-uncleaned" --train-file "$ablationDir/uncleaned.jsonl"
+    $matched = (Get-Content "$modelDir/v1-e3-cleaned/run.json" -Raw | ConvertFrom-Json).train.rows
+    python scripts/train_reward.py --eval-samples 128 --output-dir "$modelDir/v1-e3-uncleaned-matched" --train-file "$ablationDir/uncleaned.jsonl" --train-samples "$matched"
 """
 
 import argparse

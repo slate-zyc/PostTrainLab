@@ -28,6 +28,7 @@ def encode_reward_pair(row: dict, tokenizer, max_length: int) -> tuple[dict, boo
         row 是统一格式的偏好对，两个回答各含一条 assistant 消息。
         tokenizer 使用与 SFT 相同的 Qwen2.5 Chat Template。
         max_length 是单侧序列长度上限，至少为 3。
+        一个输入序列包括 prompt + chosen/rejusted，后续送入奖励模型进行打分。
     输出
         返回 (features, truncated)。features 含样本 ID、类别、两侧 token 及保留正文的长度。
         truncated 表示 Prompt 或至少一侧回答发生截断。
@@ -40,7 +41,7 @@ def encode_reward_pair(row: dict, tokenizer, max_length: int) -> tuple[dict, boo
         row["prompt"],
         tokenize=True,
         add_generation_prompt=True,  # 使回答接在 Qwen2.5 的 Assistant 角色头之后
-        return_dict=False,
+        return_dict=False,      # 结合 tokenize=True 说明返回普通的 Token ID 列表
     )
     shared_prompt = prompt_ids[-(max_length // 2):]  # 长 Prompt 留下末尾，同时为回答预留至少一半空间
 
@@ -48,10 +49,10 @@ def encode_reward_pair(row: dict, tokenizer, max_length: int) -> tuple[dict, boo
     chosen = row["chosen"][0]["content"]
     rejected = row["rejected"][0]["content"]
     chosen_ids, rejected_ids = tokenizer(
-        [chosen, rejected],
+        [chosen, rejected],        # Tokenizer 可以同时处理多个文本
         add_special_tokens=False,  # 角色头已在 Prompt 中，回合结束标记在截断后补上
-        return_attention_mask=False,
-        verbose=False,
+        return_attention_mask=False,    # 还没有 padding，后续真正组成 Batch 时，再统一生成 Attention Mask
+        verbose=False,                  # 关闭 Tokenizer 的一些额外提示输出
     )["input_ids"]
     end_id = tokenizer.convert_tokens_to_ids(TURN_END)  # Qwen2.5 的 <|im_end|>，与补位 token 区分
     answer_limit = max_length - len(shared_prompt) - 1  # 为结束标记预留一个位置
@@ -111,13 +112,14 @@ def load_reward_dataset(
         chosen = row["chosen"][0]["content"]
         rejected = row["rejected"][0]["content"]
         same_text = chosen == rejected
+        # 原始回答不同 但是 经过 Tokenization、截断和拼接后，两条序列完全相同
         if not same_text and pair["chosen_input_ids"] == pair["rejected_input_ids"]:
             skipped += 1  # 两段原本不同的回答编码后无法区分，这一对不能提供有效比较
             continue
 
-        identical_raw += same_text
-        empty_raw += not chosen.strip() or not rejected.strip()
-        features.append(pair)
+        identical_raw += same_text      # 原始 Chosen 和 Rejected 完全相同的样本数
+        empty_raw += not chosen.strip() or not rejected.strip()     # 原始回答至少有一侧为空的样本数
+        features.append(pair)       # 原始回答相同或为空的样本仍纳入，用于在 E3 中反映原始数据质量。
         if len(features) == limit:
             break
 
@@ -148,9 +150,9 @@ def collate_reward_pairs(examples: list[dict], tokenizer) -> dict[str, torch.Ten
         examples 是 B 对已编码样本，tokenizer 提供补位 token。
     输出
         返回形状为 [2*B, L] 的 input_ids、attention_mask，以及形状为 [B] 的 labels。
-        前 B 行是 chosen，后 B 行是对应的 rejected。标签 0 代表每对的 chosen 应获胜。
+        前 B 行是 chosen，后 B 行是对应的 rejected（含 prompt）。标签 0 代表每对的 chosen 应获胜。
     """
-    # --- 步骤一：先放所有 Chosen，再按相同顺序放 Rejected ---
+    # --- 步骤一：先放所有 Chosen，再按相同顺序放 Rejected（注意 Batch 排列顺序） ---
     features = [
         {"input_ids": example[f"{side}_input_ids"]}
         for side in ("chosen", "rejected")
@@ -161,8 +163,8 @@ def collate_reward_pairs(examples: list[dict], tokenizer) -> dict[str, torch.Ten
         features,
         padding=True,
         padding_side="right",  # 末尾使用 pad_token_id 补位，评分头仍读取最后一个非补位 token
-        return_attention_mask=True,
-        return_tensors="pt",
+        return_attention_mask=True,     # 生成掩码矩阵
+        return_tensors="pt",    # Collator 需要将它们整理成模型可以处理的张量
     )
     batch["labels"] = torch.zeros(len(examples), dtype=torch.long)  # 每一对的第 0 个分数对应 Chosen
     return dict(batch)
