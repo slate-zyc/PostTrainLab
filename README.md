@@ -4,7 +4,7 @@ PostTrainLab 是一个面向通用指令遵循和回答质量的小模型后训�
 
 ## 项目进度
 
-已完成 v1 数据准备、离线 Tiny SFT 验证和 Qwen2.5-0.5B LoRA 训练。本机完成 E1 清洗对照、E2 的 2K／5K 数据规模对照，以及 Reward Model 的 E3 三组训练和独立评测。
+已完成 v1 数据准备、离线 Tiny SFT 验证和 Qwen2.5-0.5B LoRA 训练。本机完成 E1 清洗对照、E2 的 2K／5K 数据规模对照、Reward Model 的 E3 训练，以及 DPO 的 E4 三组 Beta 消融与独立评测。
 
 ## 环境与运行
 
@@ -232,6 +232,74 @@ if ($LASTEXITCODE -ne 0) { throw 'Reward Model 评测失败' }
 [Reward Model 实验记录](docs/REWARD_RESULTS.md) 根据 `data.json`、各组 `run.json` 和 `metrics.json` 汇总对照结果，案例分析根据 `errors.jsonl` 和原测试文本整理。
 
 代码入口分别是 `scripts/prepare_reward_ablation.py`、`scripts/train_reward.py` 和 `scripts/evaluate_reward.py`。核心实现中，`src/posttrainlab/reward_data.py` 负责编码和组批，`src/posttrainlab/reward.py` 负责加载、训练和保存，`src/posttrainlab/reward_eval.py` 负责评测。`tests/test_reward.py` 用真实 Qwen Tokenizer 和可手算的分数检查截断、补位、排序损失、梯度累积与同分口径。
+
+## DPO 训练与 E4
+
+完成 v1 偏好数据准备和 SFT 5K 训练后，在项目根目录执行下面的 PowerShell 命令。DPO 用 `configs/dpo.yaml` 中的 `v1-e2-clean-5000` Adapter 初始化 Policy。锁定版本 TRL 把这份 LoRA 的初值复制为冻结的 `ref`，两个 Adapter 共用同一套 Qwen2.5-0.5B Base。最终导出的 LoRA 可直接装回原始 Base。训练使用 v1 清洗后的 512 对偏好训练样本和 128 对验证样本，每组训练一轮，固定种子 42，每批 1 对、累积 4 批，单侧长度最多 512 token。三个跑次只改 Beta。
+
+### 1. 训练三组 Policy
+
+下面的编码设置同时作用于当前终端与 Python 进程，便于保存中文日志。首次加载使用 Hugging Face Hub。若 Base、Tokenizer 和数据缓存已就绪，可以在当前会话设置 `HF_HUB_OFFLINE=1` 和 `HF_DATASETS_OFFLINE=1`。复用输出路径会重写同名文件。保留原结果时使用不同的 `$outputRoot`。
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:HF_HUB_DISABLE_PROGRESS_BARS = '1'
+$env:TQDM_DISABLE = '1'
+$env:TOKENIZERS_PARALLELISM = 'false'
+
+$outputRoot = 'outputs'
+$modelDir = "$outputRoot/models/dpo"
+$logDir = "$outputRoot/logs/dpo-experiments-v1"
+$evalDir = "$outputRoot/dpo_evaluation/v1-e4"
+$runs = [ordered]@{
+    'v1-e4-beta-0p05' = '0.05'
+    'v1-e4-beta-0p10' = '0.1'
+    'v1-e4-beta-0p20' = '0.2'
+}
+
+New-Item -ItemType Directory -Force -Path $logDir -ErrorAction Stop | Out-Null
+foreach ($run in $runs.Keys) {
+    python -B -u -X utf8 scripts/train_dpo.py --config configs/dpo.yaml --device cuda --beta $runs[$run] --output-dir "$modelDir/$run" 2>&1 |
+        ForEach-Object { "$_" } | Tee-Object -FilePath "$logDir/$run.log"
+    if ($LASTEXITCODE -ne 0) { throw "DPO 训练失败：$run" }
+}
+```
+
+| 每个 `$modelDir/<run>/` 下的文件 | 来源 |
+| --- | --- |
+| `run.json` | 脚本记录实际配置、偏好拆分、抽样条数、环境和 Policy／Reference 来源。 |
+| `metrics.json`、`loss.png` | 脚本汇总训练与验证日志、耗时、CUDA 峰值、冻结和损失核对，并绘制损失曲线。 |
+| `trainer_state.json` | Trainer 保存全局步数和日志历史。 |
+| `adapter/adapter_model.safetensors`、`adapter/adapter_config.json`、`adapter/README.md` | PEFT 保存更新后的 Policy LoRA、加载配置和模型卡。 |
+| `adapter/tokenizer.json`、`adapter/tokenizer_config.json`、`adapter/chat_template.jinja` | Tokenizer 保存词表和聊天模板。 |
+
+三组各更新 128 步，轮末导出 Policy。PowerShell 的 `Tee-Object` 分别把终端信息写入 `$logDir` 下的 `v1-e4-beta-0p05.log`、`v1-e4-beta-0p10.log` 和 `v1-e4-beta-0p20.log`。
+
+### 2. 生成同题回答并独立评测
+
+继续在同一 PowerShell 会话执行。生成复用 SFT 阶段的 20 条首轮测试题，比较 Base、5K SFT 和三个 DPO Policy，统一用贪心解码和 192 个新增 token 的上限。偏好评测逐组重载 Policy，在 v1 独立偏好测试集上与同一 SFT Reference 比较。KL 在固定的答案 token 前缀上计算整个词表的 `KL(Policy || Reference)`，最后按有效答案 token 数平均。
+
+```powershell
+$dpoAdapters = @($runs.Keys | ForEach-Object { "$modelDir/$_/adapter" })
+$generationAdapters = @('outputs/models/sft/v1-e2-clean-5000/adapter') + $dpoAdapters
+python -B -u -X utf8 scripts/evaluate_models.py --config configs/sft.yaml --adapter @generationAdapters --count 20 --seed 42 --max-new-tokens 192 --batch-size 20 --output-dir "$evalDir/generation"
+if ($LASTEXITCODE -ne 0) { throw 'DPO 同题生成失败' }
+
+python -B -u -X utf8 scripts/evaluate_dpo.py --config configs/dpo.yaml --adapter @dpoAdapters --generation-file "$evalDir/generation/answers.jsonl" --device cuda --batch-size 2 --projection-chunk 64 --output-dir "$evalDir/preference"
+if ($LASTEXITCODE -ne 0) { throw 'DPO 偏好评测失败' }
+```
+
+| `$evalDir` 下的文件 | 来源 |
+| --- | --- |
+| `generation/answers.jsonl` | `evaluate_models.py` 保存 20 道同题记录，每行含原题、参考答案和五个模型回答，共 100 条生成回答。 |
+| `generation/evaluation.json` | 同一脚本记录模型路径、数据拆分、抽样种子和生成参数。 |
+| `preference/scores.jsonl` | `evaluate_dpo.py` 逐组逐对保存两侧序列 log probability、隐式奖励、KL 总和及有效 token 数。 |
+| `preference/metrics.json` | 同一脚本汇总偏好准确率、损失、分差、每 token KL 和同题回答的长度、重复及拒答开头统计。 |
+
+训练入口为 `scripts/train_dpo.py`，`src/posttrainlab/dpo.py` 复用偏好编码并接入锁定版本的 TRL。`src/posttrainlab/dpo_loss.py` 提供可逐步核对的 log probability 和损失计算。独立评测入口为 `scripts/evaluate_dpo.py`，核心统计位于 `src/posttrainlab/dpo_eval.py`。`tests/test_dpo_loss.py` 核对掩码、因果移位、换序与分块 KL。
+
+三组的验证、独立测试和同题案例见 [DPO 与 E4 实验记录](docs/DPO_RESULTS.md)。报告根据各跑次 `run.json`、`metrics.json` 和两份评测输出整理。
 
 ## 阶段复核
 

@@ -1,0 +1,27 @@
+# Policy 与 Reference 共用固定版本的 Base，初始增量来自同一份 SFT Adapter。
+model:
+  name_or_path: Qwen/Qwen2.5-0.5B
+  revision: 060db6499f32faf8b98477b0a26969ef7d8b9987
+  sft_adapter: outputs/models/sft/v1-e2-clean-5000/adapter
+
+data:
+  manifest: data/manifests/dataset_v1.json
+  max_length: 512  # 一个分支的 Prompt、答案正文和结束标记合计上限。
+  train_samples: 512  # 固定顺序取编码后有效的偏好对。
+  eval_samples: 128  # 训练期间使用验证集前 128 个有效偏好对。
+
+beta: 0.1  # E4 使用 --beta 覆盖，其他设置由三组共用。
+
+training:
+  seed: 42
+  learning_rate: 0.00005
+  num_train_epochs: 1
+  per_device_train_batch_size: 1  # 一对包含两条序列。
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 4
+  activation_checkpointing: false
+  warmup_steps: 0.03
+  weight_decay: 0.0
+  logging_steps: 10
+
+output_dir: outputs/models/dpo
