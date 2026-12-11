@@ -299,11 +299,11 @@ if ($LASTEXITCODE -ne 0) { throw 'DPO 偏好评测失败' }
 
 训练入口为 `scripts/train_dpo.py`，`src/posttrainlab/dpo.py` 复用偏好编码并接入锁定版本的 TRL。`src/posttrainlab/dpo_loss.py` 提供可逐步核对的 log probability 和损失计算。独立评测入口为 `scripts/evaluate_dpo.py`，核心统计位于 `src/posttrainlab/dpo_eval.py`。`tests/test_dpo_loss.py` 核对掩码、因果移位、换序与分块 KL。
 
-三组的验证、独立测试和同题案例见 [DPO 与 E4 实验记录](docs/DPO_RESULTS.md)。报告根据各跑次 `run.json`、`metrics.json` 和两份评测输出整理。
+三组的验证、独立测试和同题案例已按 2026-12-09 的训练复跑与 2026-12-10 的评测产物更新。报告根据各跑次 `run.json`、`metrics.json` 及两份评测输出整理。 [DPO 与 E4 实验记录](docs/DPO_RESULTS.md)
 
 ## 阶段复核
 
-评分规约记录了 A/B 匿名流程、评分维度和逐条判定格式。阶段复核使用已经生成的 SFT 同题回答、RM 误判记录和数据质量样本。报告由 Codex 逐条复核并整理，包含 SFT 的 60 组对照、RM 的 18 个去重案例、UltraFeedback 的 20 个同分异答，以及数据清洗复算。报告最后说明各表如何从原始 ID 对回输入。 [评分规约](judge_prompt.md) · [阶段复核记录](docs/JUDGE_REVIEW.md)
+评分规约记录了 A/B 匿名流程、评分维度和逐条判定格式。报告由 Codex 对已有产物逐条复核并整理，包含 SFT 的 60 组对照、RM 的 18 个去重案例、UltraFeedback 的 20 个同分异答，以及数据清洗复算。DPO 复核复用 E4 的 20 道生成题，Beta 0.10 分别与 Base、5K SFT 比较，共 40 组。报告末尾说明数据入口、匿名映射与核对方式。 [评分规约](judge_prompt.md) · [阶段复核记录](docs/JUDGE_REVIEW.md)
 
 ## 实验主线
 

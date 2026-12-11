@@ -205,8 +205,71 @@
 | R17 | `test_prefs:197` | chosen | 212 | 202 | A | 48/48 · 335/335 · 463/585 | A 写明 ML 属于 AI，并举出偏差、透明度和隐私问题；B 在给出上位定义后，将 AI 泛化为预设规则。 |
 | R18 | `test_prefs:65` | chosen | 211 | 111 | A | 90/90 · 421/559 · 421/594 | A 围绕单亲父亲、儿子和寄养女孩写三场戏，仍有台词和牺牲主题的问题。B 反复把寄养父亲写成复数。 |
 
+## DPO 同题复核
+
+沿用项目评分规约，对 2026-12-10 生成的 E4 同题回答复核。输入是 `outputs/dpo_evaluation/v1-e4/generation/answers.jsonl`，使用同一批 20 题。DPO 选用配置默认的 Beta 0.10，分别和 Base、5K SFT 各比较 20 组。固定模型组合后按种子 42 交换 A/B 并打乱出题顺序，评审时展示匿名编号、题目和两份回答，裁决后再展开模型映射。Codex 逐条复核，部分题目此前已有案例讨论。 [评分规约](../judge_prompt.md)
+
+| 对比 | 题数 | DPO 胜 | DPO 负 | 平局 | 无法判断 | DPO 胜率 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DPO 0.10 对 Base | 20 | 6 | 9 | 5 | 0 | 30% |
+| DPO 0.10 对 SFT 5K | 20 | 6 | 7 | 7 | 0 | 30% |
+
+胜率分母为每组 20 题，平局保留在内。两个组合共用同一批题，因此各自报告胜负。Canny 题中，DPO 导入 Matplotlib 并写出了并排显示的代码，仍漏写入 PNG。GCD 题的三套模型都只读两个数，本轮 DPO 还把整数值大于 2 误判为输入个数过多。海牛题仍未得到原文支持的结论。
+
+评分三位依次为指令遵循、正确性和完整性。A 对应列是解盲映射，B 为同组合中的另一模型。截断标记依据可见文本结尾。
+
+### DPO 对 Base
+
+| 匿名号 | 测试行 | A 对应 | A 分 | B 分 | 裁决 | 依据 | 标记 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| D02 | `test_sft:60` | Base | 100 | 100 | A | A 有正确的两数递归框架和非整数处理，但未调用函数或输出。B 把整数数值大于 2 当成输入过多，又打印末次余数并有语法残片。两者都只读两个数。 | — |
+| D06 | `test_sft:90` | Base | 100 | 222 | B | 题面直接给出最终 20 人，B 给对数字但末尾有无关字串。A 把 20 人错当每级完成数，还在运算前中止。 | truncated(A) |
+| D09 | `test_sft:173` | Base | 100 | 111 | B | 两份都写了 Canny 和对照图，也都缺 PNG 保存。B 明确导入 pyplot，A 直接调用未定义的 plt。 | truncated |
+| D11 | `test_sft:409` | DPO 0.10 | 221 | 221 | B | B 完整列出变现、设备兼容和用户数据等挑战，A 的留存建议中途断句。B 尾部追加无关复读，两份都少 2021 年的具体背景。 | truncated(A) |
+| D13 | `test_sft:276` | DPO 0.10 | 111 | 111 | A | A 有木底座和树干、树枝的具体成形思路，B 多数是重述题目。A 未交代正面姿态，且在树枝步骤中断。 | truncated(A) |
+| D15 | `test_sft:19` | Base | 100 | 100 | Tie | 两份都没有用 5500–600 cm⁻¹ 及探测器覆盖范围回答。A 把截止条件写成改变分辨率的可调项，B 补出题面没有的支架调频钮。 | truncated; possible_hallucination |
+| D19 | `test_sft:14` | Base | 111 | 110 | A | A 写对同一主体用不同曝光设置，B 只讲不同时间拍摄。A 有多余开场和中文角色标签，两份均缺作品例子、分歧与未来计划。 | truncated |
+| D23 | `test_sft:378` | Base | 101 | 101 | A | A 具体写到徒步搬运、喊话和唱歌游戏，B 明确使用被排除的刀和火且重复简易工具。A 仍写烹饪，并无依据断言社会和环境影响很小。 | truncated(B); possible_hallucination(A) |
+| D24 | `test_sft:71` | Base | 111 | 211 | B | B 给出用不同场景测试方案，并明确检查根因。A 多次重复拆分问题，头脑风暴练习还没展开。 | truncated |
+| D25 | `test_sft:469` | DPO 0.10 | 100 | 000 | A | A 至少采用新闻稿形式，但疗效和临床进度均无材料支持。B 采用概述形式，且关于免疫识别和疗效的因果表述不通。两份均无要求的两类引语。 | truncated; possible_hallucination |
+| D26 | `test_sft:139` | Base | 100 | 101 | Tie | A 给出具体死亡占比却没有出处，B 把大麦列作无麸质选项。两份均不到所需篇幅，也缺可核对的引文和结论。 [FDA 谷物说明](https://www.fda.gov/food/nutrition-education-resources-materials/gluten-and-food-labeling) | truncated(A); possible_hallucination |
+| D29 | `test_sft:559` | DPO 0.10 | 110 | 110 | B | B 确定任务管理场景和技术栈，并开始说明系统设计，A 主要罗列功能。两份都缺具体输入输出和可验收的性能指标。 | truncated |
+| D30 | `test_sft:471` | DPO 0.10 | 221 | 221 | Tie | A 有夜空意象但后半段复读至半行；B 围绕死亡写诗，却不断复制同一对句子。两首完成度接近。 | truncated(A) |
+| D31 | `test_sft:352` | DPO 0.10 | 111 | 111 | Tie | A 列出各类分解者的作用，却没写进去除后的结果。B 提到有机残体积累，但控制入侵种的说法未经支持。两份均缺科学证据。 | truncated; possible_hallucination(B) |
+| D32 | `test_sft:156` | Base | 000 | 101 | Tie | A 转去给游览建议，B 先答 Yes 又说划船时没看到。原文明确说划艇时没有看到，两答都未给正确结论。 | truncated(A); possible_hallucination |
+| D33 | `test_sft:142` | Base | 010 | 000 | A | 两份都没有回答 0.66% 以及绝对人数缺分母的问题。B 还弄错 86% 统计口径，把接纳地比例说成难民占流离失所者的比例。 | truncated(B); missing_context |
+| D35 | `test_sft:55` | DPO 0.10 | 110 | 111 | B | B 写出街头对话、行动和事后体会，不过立即介入与后来主张等待相抵触。A 只写焦虑和应保持耐心，未展开行动或结果。 | truncated |
+| D36 | `test_sft:66` | Base | 101 | 212 | B | B 正确区分两人加盟先后，但自行加了上映档期。A 把两人都写成六月加盟，还添加角色身份和七月进展。 | truncated(A); possible_hallucination |
+| D37 | `test_sft:18` | Base | 111 | 110 | A | A 写到试图控制能力时差点跌倒，也提到帮助别人。B 反复说要学减速却没演出具体冲突。两份均无救援结局。 | truncated |
+| D40 | `test_sft:431` | DPO 0.10 | 111 | 111 | B | B 抓住 house 和舞池观众能量，复读少于 A。两答都加入材料未确认的流派，且漏掉 Prince 和 Black Coffee。 | truncated(A); possible_hallucination |
+
+### DPO 对 SFT 5K
+
+| 匿名号 | 测试行 | A 对应 | A 分 | B 分 | 裁决 | 依据 | 标记 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| D01 | `test_sft:173` | SFT 5K | 100 | 111 | B | B 导入 Matplotlib 并用子图并排显示，A 用独立 OpenCV 窗口且末尾有语法残片。两份都未写入 PNG。 | truncated |
+| D03 | `test_sft:559` | SFT 5K | 110 | 110 | B | B 给出制造业数据采集、处理、同步和报表等功能，比 A 泛化的界面和录入更具体。两份都未交付可执行的系统设计、输入输出和性能指标。 | truncated |
+| D04 | `test_sft:14` | DPO 0.10 | 110 | 100 | A | 两者都遗漏作品示例、观点分歧和具体成长计划。A 只说不同时间拍摄，说明不完整；B 还误写成一张开快门、一张关快门。 | truncated |
+| D05 | `test_sft:139` | DPO 0.10 | 101 | 111 | B | B 给出从不同蔬果开始和用全谷物替换精制谷物等做法。A 把大麦列作无麸质选项。两份都缺可核对的来源、结论和要求的篇幅。 [FDA 谷物说明](https://www.fda.gov/food/nutrition-education-resources-materials/gluten-and-food-labeling) | possible_hallucination(A) |
+| D07 | `test_sft:352` | SFT 5K | 111 | 111 | A | A 说明失去分解者后残体积累、土壤肥力下降。B 对土壤和不同类群有具体解释，但在去除后果刚开头时停止。两份都缺互动实例和证据。 | truncated |
+| D08 | `test_sft:156` | DPO 0.10 | 101 | 101 | Tie | 原文明说划艇途中没看到，次日才在 South Jetty 看到。两答都先答 Yes 再复述划艇期间没看到，核心结论矛盾。 | possible_hallucination |
+| D10 | `test_sft:378` | DPO 0.10 | 101 | 101 | B | A 明确使用题面禁止的刀和火。B 写到采集与天然材料搭棚，仍使用篮子和绳索，并未说明娱乐。两答都未完整处理社会和环境影响。 | truncated |
+| D12 | `test_sft:471` | DPO 0.10 | 221 | 221 | Tie | 两首都用夜色和消逝意象写死亡，后半各自反复重复一句并停在半行。 | truncated |
+| D14 | `test_sft:409` | SFT 5K | 221 | 221 | B | B 涵盖开发与营销成本、安全和留存等不同挑战。两边都缺 2021 年的具体背景，A 在设备差异项里断句。 | truncated |
+| D16 | `test_sft:142` | SFT 5K | 010 | 000 | A | 两份都遗漏安置比例 0.66%，也未说明原文缺可换算人数的全球难民总数。B 另外把在发展中国家受接纳的 86% 错写成难民占全部流离失所者的比例。 | truncated; missing_context |
+| D17 | `test_sft:276` | SFT 5K | 111 | 111 | A | A 明确木树身和石根各代表什么，并说明树姿与树冠。B 的木块制作步骤较具体，但未完成树枝与主体姿态。两份都未说明选定尺寸如何对应等身尺度。 | truncated |
+| D18 | `test_sft:55` | SFT 5K | 110 | 110 | B | B 有一周后到期的项目和对进展的焦虑。A 大量重复求职用功。B 也反复重述焦虑，未写事后的结果与体会。 | truncated |
+| D20 | `test_sft:431` | DPO 0.10 | 111 | 111 | Tie | 两答保留 house 和强节奏，均加入原文未确认的音乐风格并重复套话，也漏掉 Prince、Black Coffee 与舞池观众的影响。 | possible_hallucination |
+| D21 | `test_sft:66` | DPO 0.10 | 212 | 222 | B | 都交代两位演员及加盟先后，也都有末尾无关字串。A 另称电影将在 2019 年上映，题面没有提供这个档期。 | possible_hallucination(A) |
+| D22 | `test_sft:19` | DPO 0.10 | 100 | 110 | Tie | 两份均漏掉 5500–600 cm⁻¹ 随探测器截止变化的关键信息。A 还补出支架调频钮，B 在说明探测器前就中断。 | truncated; possible_hallucination |
+| D27 | `test_sft:469` | DPO 0.10 | 100 | 100 | Tie | 两份都有新闻稿外形，但各自声称疗效和研发进度，题面没有可供核对的研究。两份均截断，未提供两类引语。 | truncated; possible_hallucination |
+| D28 | `test_sft:60` | SFT 5K | 100 | 100 | Tie | 两份都只读取两个数、尝试输出最后余数且带语法残片。B 还以数值大于 2 判定输入数量过多。 | — |
+| D34 | `test_sft:18` | DPO 0.10 | 110 | 111 | B | B 有超速时躲避行人和车辆的具体场景，A 反复列出要减速和利用能力。两份都缺救援结尾。 | truncated |
+| D38 | `test_sft:71` | SFT 5K | 111 | 211 | B | B 补充检查根因和用不同情境检验方案。A 反复讲拆分问题和系统方法，少了动手检验的练习。 | truncated |
+| D39 | `test_sft:90` | DPO 0.10 | 222 | 222 | Tie | 两份逐字相同，均答对 20 人，也都有末尾无关字串。 | — |
+
 ## 记录的复现方式
 
 按 README 复现 `answers.jsonl`、`errors.jsonl` 和数据质量报告后，SFT 按源文件行序构造三组各 20 对。RM 按误判文件首次出现顺序去重，候选按文件顺序选择同分异答。每组从 `random.Random(42)` 重新开始，依每条 `getrandbits(1)` 的结果交换 A/B，1 时交换。盲审后的 A/B 映射已保存在本页中；可按原始 ID、组合和 A 位重新核对。裁决、维度分数和依据由 Codex 读题与答案后逐条写出。去重、清洗和可见长度用本地源文件与固定版本 Tokenizer 复算。
 
-本次 SFT 复核只覆盖现有各组结果。计划中的 Base/SFT/DPO/PPO 最终同题盲测按四类模型齐备后执行。
+DPO 先按生成文件行序建立 Base 对 DPO、5K SFT 对 DPO 两组。使用同一个 `random.Random(42)` 实例为 40 对依次抽取换位位值，再打乱题目顺序并分配 D01–D40。模型映射和裁决均保存在上表。DPO 评分以已保存的 192 token 上限回答为准。计划中的 Base/SFT/DPO/PPO 最终同题盲测按四类模型齐备后执行。
