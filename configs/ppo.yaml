@@ -1,0 +1,36 @@
+# Policy 和 Reference 从同一份 5K SFT LoRA 出发。
+model:
+  name_or_path: Qwen/Qwen2.5-0.5B
+  revision: 060db6499f32faf8b98477b0a26969ef7d8b9987
+  sft_adapter: outputs/models/sft/v1-e2-clean-5000/adapter
+
+reward:
+  config: configs/reward.yaml
+  adapter: outputs/models/reward/v1-e3-cleaned/adapter
+
+data:
+  manifest: data/manifests/dataset_v1.json
+  max_length: 512  # 沿用 DPO 编码，Prompt 最多占序列预算的一半。
+  train_prompts: 64
+
+training:
+  seed: 42
+  max_new_tokens: 96
+  rollout_batch_size: 4
+  minibatch_size: 1
+  ppo_epochs: 2  # 每批新生成的回答供两轮 PPO 更新。
+  learning_rate: 0.00002
+  value_learning_rate: 0.0001
+  gamma: 1.0
+  gae_lambda: 0.95
+  kl_coef: 0.05
+  clip_range: 0.2
+  value_coef: 0.5
+  entropy_coef: 0.001
+  max_grad_norm: 1.0
+
+evaluation:
+  dpo_adapter: outputs/models/dpo/v1-e4-beta-0p10/adapter
+  preference_beta: 0.1  # 两个 Policy 的离线偏好分数使用同一尺度。
+
+output_dir: outputs/models/ppo

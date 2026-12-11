@@ -17,7 +17,7 @@ def completion_log_probs(
     """把答案 token 的条件对数概率按序列求和。
 
     计算公式
-        π_θ(y|x) = Σ_{t=1}^{T} π_θ(y_t|x,y_{<t})
+        π_θ(y|x) = ∏_{t=1}^{T} π_θ(y_t|x,y_{<t})
         两边取对数：
         log π_θ(y|x) = Σ_{t=1}^{T} log π_θ(y_t|x,y_{<t})
         - x：Prompt，即用户输入及其上下文。

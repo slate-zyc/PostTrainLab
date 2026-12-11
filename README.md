@@ -4,7 +4,7 @@ PostTrainLab 是一个面向通用指令遵循和回答质量的小模型后训�
 
 ## 项目进度
 
-已完成 v1 数据准备、离线 Tiny SFT 验证和 Qwen2.5-0.5B LoRA 训练。本机完成 E1 清洗对照、E2 的 2K／5K 数据规模对照、Reward Model 的 E3 训练，以及 DPO 的 E4 三组 Beta 消融与独立评测。
+已完成 v1 数据准备、离线 Tiny SFT 验证和 Qwen2.5-0.5B LoRA 训练。本机完成 E1 清洗对照、E2 的 2K／5K 数据规模对照、Reward Model 的 E3 训练、DPO 的 E4 三组 Beta 消融，以及 PPO 的 Tiny 验证、真实训练和 E5 对照。
 
 ## 环境与运行
 
@@ -301,9 +301,76 @@ if ($LASTEXITCODE -ne 0) { throw 'DPO 偏好评测失败' }
 
 三组的验证、独立测试和同题案例已按 2026-12-09 的训练复跑与 2026-12-10 的评测产物更新。报告根据各跑次 `run.json`、`metrics.json` 及两份评测输出整理。 [DPO 与 E4 实验记录](docs/DPO_RESULTS.md)
 
+## PPO 训练与 E5
+
+PPO 与 DPO 从同一份 5K SFT LoRA 出发。Policy 和冻结 Reference 共用一份 Qwen Base，单独重载 E3 清洗后组作为冻结 Reward Model。线性 Value Head 从零开始，与 Policy 一起训练。项目锁定的 TRL 负责 DPO，本节的 PPO 循环由 PyTorch、Transformers 和 PEFT 实现。
+
+### 1. 运行 Tiny 验证与真实训练
+
+在项目根目录激活 `posttrainlab` 环境后执行。真实组从 v1 清洗后的偏好训练集按种子 42 取 64 个 Prompt，每批采样 4 个回答，长度上限 96 token，每批做两轮小批次更新，共 128 次优化器更新。复用相同的 `$modelDir`会重写同名产物。
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:HF_HUB_DISABLE_PROGRESS_BARS = '1'
+$env:TQDM_DISABLE = '1'
+$modelDir = 'outputs/models/ppo/v1-e5-ppo'
+$logDir = 'outputs/logs/ppo-experiments-v1'
+$evalDir = 'outputs/ppo_evaluation/v1-e5'
+New-Item -ItemType Directory -Force -Path $logDir -ErrorAction Stop | Out-Null
+
+python -B -u -X utf8 scripts/train_ppo.py --tiny --device cpu 2>&1 |
+    ForEach-Object { "$_" } | Tee-Object -FilePath "$logDir/tiny-ppo.log"
+if ($LASTEXITCODE -ne 0) { throw 'Tiny PPO 失败' }
+
+python -B -u -X utf8 scripts/train_ppo.py --config configs/ppo.yaml --device cuda --output-dir $modelDir 2>&1 |
+    ForEach-Object { "$_" } | Tee-Object -FilePath "$logDir/v1-e5-ppo.log"
+if ($LASTEXITCODE -ne 0) { throw '正式 PPO 失败' }
+```
+
+| 训练产物 | 来源 |
+| --- | --- |
+| `$logDir/tiny-ppo.log`、`$logDir/v1-e5-ppo.log` | PowerShell 将小模型端到端检查和正式训练输出分别写入两份日志。 |
+| `$modelDir/run.json` | 训练脚本记录配置、SFT 与 RM 来源、选入的训练 Prompt ID、设备和软件版本。 |
+| `$modelDir/metrics.json` | 训练脚本保存优化器步数、损失、每批 Reward／KL／长度、耗时、显存和参数变化统计。 |
+| `$modelDir/rollouts.jsonl`、`$modelDir/ppo_diagnostics.png` | 训练脚本写出每条采样回答、长度、终止与 RM 分数，并绘制训练曲线与长度散点图。 |
+| `$modelDir/value_head.safetensors` | 脚本保存最终 Value Head 的权重和偏置。 |
+| `$modelDir/adapter/` | PEFT 保存 `adapter_config.json`、`adapter_model.safetensors` 和 `README.md`。Tokenizer 保存 `tokenizer_config.json`、`tokenizer.json` 和 `chat_template.jinja`。 |
+
+### 2. 评测 Base、SFT、DPO 与 PPO
+
+E5 沿用 E4 的 20 道固定生成题、贪心解码和 192 个新增 token 上限。DPO 继续使用阶段 Judge 中的 Beta 0.10。偏好排序和逐 token KL 使用 v1 全部 593 对独立测试样本，两种 Policy 共用同一个 SFT Reference 和同一评分尺度。生成回答再由冻结 RM 打分。
+
+```powershell
+$ppoAdapter = "$modelDir/adapter"
+$adapters = @('outputs/models/sft/v1-e2-clean-5000/adapter', 'outputs/models/dpo/v1-e4-beta-0p10/adapter', $ppoAdapter)
+python -B -u -X utf8 scripts/evaluate_models.py --config configs/sft.yaml --adapter @adapters --count 20 --seed 42 --max-new-tokens 192 --batch-size 20 --output-dir "$evalDir/generation"
+if ($LASTEXITCODE -ne 0) { throw 'E5 同题生成失败' }
+
+python -B -u -X utf8 scripts/evaluate_ppo.py --config configs/ppo.yaml --device cuda --ppo-adapter $ppoAdapter --generation-file "$evalDir/generation/answers.jsonl" --output-dir "$evalDir/comparison"
+if ($LASTEXITCODE -ne 0) { throw 'E5 对照评测失败' }
+```
+
+GSM8K 另外使用从 Hugging Face 官方 `test` 固定抽出的 32 道题。首次下载需要联网。评测统一用贪心解码，最多生成 128 token。匹配标准答案时优先提取显式末答案，缺少标记时取最后出现的数值，并记录使用了哪种格式。
+
+```powershell
+$env:HF_HUB_DOWNLOAD_TIMEOUT = '120'
+python -B -u -X utf8 scripts/evaluate_gsm8k.py --config configs/ppo.yaml --adapter @adapters --count 32 --seed 42 --max-new-tokens 128 --batch-size 8 --output-dir "$evalDir/gsm8k"
+if ($LASTEXITCODE -ne 0) { throw 'GSM8K 评测失败' }
+```
+
+| `$evalDir` 下的文件 | 来源 |
+| --- | --- |
+| `generation/answers.jsonl`、`generation/evaluation.json` | `evaluate_models.py` 保存 20 条同题记录、共 80 条生成回答，以及固定生成设置。 |
+| `comparison/preference_scores.jsonl` | `evaluate_ppo.py` 保存 DPO、PPO 的 1,186 条逐对分数。 |
+| `comparison/generation_rewards.jsonl`、`comparison/metrics.json` | 同一脚本保存 80 条 RM 分数、训练后策略的偏好排序与 KL，以及同题生成统计。 |
+| `gsm8k/answers.jsonl`、`gsm8k/metrics.json` | `evaluate_gsm8k.py` 保存 128 条回答及数值匹配结果，并记录数据版本和抽样设置。 |
+
+训练入口为 `scripts/train_ppo.py`。`src/posttrainlab/ppo.py` 负责 rollout 与更新，`src/posttrainlab/ppo_loss.py` 展开 KL 奖励、GAE 和剪切目标。`tests/test_ppo_loss.py` 核对四项核心计算。案例复查与对照结果由 Codex 根据实际产物整理。 [PPO 与 E5 实验记录](docs/PPO_RESULTS.md) · [Judge 逐条记录](docs/JUDGE_REVIEW.md)
+
 ## 阶段复核
 
-评分规约记录了 A/B 匿名流程、评分维度和逐条判定格式。报告由 Codex 对已有产物逐条复核并整理，包含 SFT 的 60 组对照、RM 的 18 个去重案例、UltraFeedback 的 20 个同分异答，以及数据清洗复算。DPO 复核复用 E4 的 20 道生成题，Beta 0.10 分别与 Base、5K SFT 比较，共 40 组。报告末尾说明数据入口、匿名映射与核对方式。 [评分规约](judge_prompt.md) · [阶段复核记录](docs/JUDGE_REVIEW.md)
+评分规约记录了 A/B 匿名流程、评分维度和逐条判定格式。报告由 Codex 对已有产物逐条复核并整理，包含 SFT 的 60 组对照、RM 的 18 个去重案例、UltraFeedback 的 20 个同分异答，以及数据清洗复算。DPO 复核复用 E4 的 20 道生成题，Beta 0.10 分别与 Base、5K SFT 比较，共 40 组。E5 复核包含 PPO 对 DPO、5K SFT 和 Base 的 40 组对照。报告末尾说明数据入口、匿名映射与核对方式。 [评分规约](judge_prompt.md) · [阶段复核记录](docs/JUDGE_REVIEW.md)
 
 ## 实验主线
 
