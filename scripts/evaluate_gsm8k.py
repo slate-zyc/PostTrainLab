@@ -18,33 +18,47 @@ from datasets import load_dataset
 from huggingface_hub import hf_hub_download
 from peft import PeftModel
 
-from evaluate_models import generate_answers
 from posttrainlab.data.sources import PROJECT_DIR, read_yaml, write_json, write_jsonl
 from posttrainlab.dpo import load_dpo_base
+
+if __package__:
+    from .evaluate_models import generate_answers
+else:
+    from evaluate_models import generate_answers  # 直接运行 python scripts/evaluate_gsm8k.py。
 
 
 DATASET = "openai/gsm8k"
 REVISION = "740312add88f781978c0658806c59bc2815b9866"
 TEST_FILE = "main/test-00000-of-00001.parquet"
-NUMBER = r"[-+]?\d[\d,]*(?:\.\d+)?"
-FINAL_ANSWER = re.compile(rf"(?im)^\s*(?:final answer\s*:|####)\s*\$?\s*({NUMBER})")
+NUMBER = r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+FINAL_ANSWER = re.compile(r"(?:####|\b(?:the\s+)?final\s+answer\s*(?:is\b\s*:?|:))\s*", re.I)
+NUMERIC_LINE = re.compile(rf"\$?\s*({NUMBER})\s*[.!。]?")
 
 
-def extract_number(text):
-    """优先取显式末答案，未标记时取回答最后出现的数值。
+def extract_number(text: str) -> tuple[Decimal | None, bool]:
+    """从明确的答案段或独立数值行提取 GSM8K 的末答案。
 
     输入
         text 是完整解答或模型生成文本，可含逗号分组和 Unicode 负号。
     输出
-        返回数值 Decimal 和是否使用显式答案格式。没有数字时数值为 None。
+        返回数值和是否由显式标记提取。缺少可判定结论时返回 (None, False)。
     """
-    text = text.replace("−", "-")
-    marked = FINAL_ANSWER.findall(text)
-    numbers = marked or re.findall(NUMBER, text)
-    return (Decimal(numbers[-1].replace(",", "")) if numbers else None), bool(marked)
+    # --- 步骤一：只读最后一个答案标记之后的结论，可包含单位和简短文字 ---
+    text = text.replace("−", "-").replace("**", "").strip()
+    markers = list(FINAL_ANSWER.finditer(text))
+    if markers:
+        line = text[markers[-1].end():].strip().partition("\n")[0]
+        numbers = re.findall(NUMBER, line)
+        if len(numbers) == 1 and not re.search(r"[+*/×÷]|\d\s*[-=]\s*$", line):
+            return Decimal(numbers[0].replace(",", "")), True
+        return None, False
+
+    # --- 步骤二：无标记时仅接受独占末行的数值，排除截断算式中的中间数字 ---
+    match = NUMERIC_LINE.fullmatch(text.rpartition("\n")[2].strip())
+    return (Decimal(match[1].replace(",", "")), False) if match else (None, False)
 
 
-def main():
+def main() -> None:
     """按固定顺序取测试题，复用已有同题生成函数逐模型推理。
 
     输入
@@ -91,18 +105,25 @@ def main():
         name = adapter.parent.name if adapter is not None else "base"
         model = PeftModel.from_pretrained(base, adapter).eval() if adapter is not None else base
         answers = generate_answers(model, tokenizer, cases, args.max_new_tokens, args.batch_size)
-        matched = marked = 0
+        matched = marked = unparsed = 0
         for case, answer in zip(cases, answers, strict=True):
             predicted, explicit = extract_number(answer)
+            method = "explicit" if explicit else "numeric_line"
+            if predicted is None:
+                method = "unparsed"
+                unparsed += 1
             correct = predicted == Decimal(case["expected"])
             matched += correct
             marked += explicit
             samples.append({
                 "id": case["id"], "model": name, "question": case["question"],
                 "expected": case["expected"], "prediction": str(predicted) if predicted is not None else None,
-                "explicit_answer": explicit, "correct": correct, "answer": answer,
+                "explicit_answer": explicit, "extraction": method, "correct": correct, "answer": answer,
             })
-        results[name] = {"correct": matched, "questions": len(cases), "explicit_answers": marked}
+        results[name] = {
+            "correct": matched, "questions": len(cases), "explicit_answers": marked,
+            "numeric_lines": len(cases) - marked - unparsed, "unparsed": unparsed,
+        }
         if adapter is not None:
             base = model.unload()
         print(f"GSM8K {name}：{matched}/{len(cases)}", flush=True)

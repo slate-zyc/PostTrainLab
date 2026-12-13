@@ -10,12 +10,12 @@ reward:
 
 data:
   manifest: data/manifests/dataset_v1.json
-  max_length: 512  # 沿用 DPO 编码，Prompt 最多占序列预算的一半。
+  max_length: 512  # 在线采样预留完整回答和一个 RM 结束符，长 Prompt 保留首尾。
   train_prompts: 64
 
 training:
   seed: 42
-  max_new_tokens: 96
+  max_new_tokens: 96  # 当前 Prompt 最多 512 - 96 - 1 = 415 个 token。
   rollout_batch_size: 4
   minibatch_size: 1
   ppo_epochs: 2  # 每批新生成的回答供两轮 PPO 更新。
