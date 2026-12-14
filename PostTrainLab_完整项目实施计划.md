@@ -955,10 +955,10 @@ Save SFT Adapter + Run Metadata
 
 本项目的 SFT 使用 Completion-only Loss，只对 Assistant Completion 计算损失。
 
-$$
+```math
 \mathcal{L}_{\mathrm{SFT}} = -\frac{1}{N}
 \sum_{t \in \mathrm{completion}} \log P_\theta(x_t \mid x_{<t})
-$$
+```
 
 Prompt 部分的 labels 设置为 `-100`，由 CrossEntropyLoss 忽略。
 
@@ -1040,17 +1040,17 @@ Prompt 部分的 labels 设置为 `-100`，由 CrossEntropyLoss 忽略。
 
 希望：
 
-$$
+```math
 r_\phi(x,y_w) > r_\phi(x,y_l)
-$$
+```
 
 ### 10.2 Bradley-Terry Loss
 
-$$
+```math
 \mathcal{L}_{\mathrm{RM}}
 = -\mathbb{E}_{(x,y_w,y_l)}
 \left[\log \sigma\left(r_\phi(x,y_w)-r_\phi(x,y_l)\right)\right]
-$$
+```
 
 其中：
 
@@ -1104,10 +1104,10 @@ Save Reward Model
 
 Pairwise Accuracy 的计算：
 
-$$
+```math
 \mathrm{Accuracy} = \frac{1}{N}\sum_{i=1}^{N}
 \mathbb{1}\left[r_w^{(i)} > r_l^{(i)}\right]
-$$
+```
 
 ### 10.6 Reward Model 验收
 
@@ -1162,7 +1162,7 @@ Preference Dataset
 
 ### 11.3 核心公式
 
-$$
+```math
 \mathcal{L}_{\mathrm{DPO}} = -\mathbb{E}\left[
 \log \sigma\left(
 \beta\left[
@@ -1170,7 +1170,7 @@ $$
 -
 \log\frac{\pi_\theta(y_l\mid x)}{\pi_{\mathrm{ref}}(y_l\mid x)}
 \right]\right)\right]
-$$
+```
 
 其中：
 
@@ -1186,9 +1186,9 @@ $$
 
 对每个 Token：
 
-$$
+```math
 \log P(x_t \mid x_{<t})
-$$
+```
 
 通过 logits 的 LogSoftmax 和目标 Token Gather 得到。
 
@@ -1330,14 +1330,14 @@ SFT Policy
 
 ### 12.5 GAE
 
-$$
+```math
 \delta_t = r_t + \gamma V(s_{t+1}) - V(s_t)
-$$
+```
 
-$$
+```math
 A_t = \delta_t + \gamma\lambda\delta_{t+1}
 + (\gamma\lambda)^2\delta_{t+2} + \cdots
-$$
+```
 
 需要理解：
 
@@ -1349,20 +1349,20 @@ $$
 
 ### 12.6 PPO Clipped Objective
 
-$$
+```math
 L^{\mathrm{CLIP}}(\theta) = \mathbb{E}_t\left[
 \min\left(
 r_t(\theta)A_t,\,
 \operatorname{clip}(r_t(\theta),1-\epsilon,1+\epsilon)A_t
 \right)\right]
-$$
+```
 
 其中：
 
-$$
+```math
 r_t(\theta) =
 \frac{\pi_\theta(a_t\mid s_t)}{\pi_{\theta_{\mathrm{old}}}(a_t\mid s_t)}
-$$
+```
 
 本项目的 PPO 训练使用本地 PyTorch 循环，动作剪切项加半均方 Value Loss 并减去熵奖励，KL 惩罚进入 rollout 奖励。落地前参考了旧版 TRL PPO 的 rollout、GAE 和剪切计算。 [TRL PPO 参考代码](https://github.com/huggingface/trl/blob/v0.26.1/trl/experimental/ppo/ppo_trainer.py)
 
