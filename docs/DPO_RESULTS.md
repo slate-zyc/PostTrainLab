@@ -69,4 +69,4 @@
 
 ## 复现与文件来源
 
-训练表读自三份 `outputs/models/dpo/v1-e4-beta-*/metrics.json`，实际配置与数据计数读自同目录的 `run.json`。独立测试数据汇总位于 `outputs/dpo_evaluation/v1-e4/preference/metrics.json`，逐对分数可在同目录的 `scores.jsonl` 核对。同题生成配置和原回答位于 `outputs/dpo_evaluation/v1-e4/generation/`。本报告由 Codex 按训练和评测产物整理，四个案例由 Codex 检查原文。 [README 复现步骤](../README.md)
+训练表读自三份 `outputs/models/dpo/v1-e4-beta-*/metrics.json`，实际配置与数据计数读自同目录的 `run.json`。独立测试数据汇总位于 `outputs/dpo_evaluation/v1-e4/preference/metrics.json`，逐对分数可在同目录的 `scores.jsonl` 核对。同题生成配置和原回答位于 `outputs/dpo_evaluation/v1-e4/generation/`。本报告由 Codex 按训练和评测产物整理，四个案例由 Codex 检查原文。 [DPO 复现步骤](../REPRODUCIBILITY.md#dpo-训练与-e4)

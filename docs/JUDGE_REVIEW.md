@@ -404,7 +404,7 @@
 
 依据本地仍可读取的 SFT、DPO 和 PPO 复跑原文，按测试 ID 和完整回答逐一核对重复评分。同文的三个维度已统一，逐对裁决根据各自的对手和原裁决依据检查。首次 PPO 同名生成文件随后被覆盖，历史裁决以表中保存的记录为准。`python scripts/summarize_experiments.py` 将各组裁决导出为 `outputs/tables/judge_records.jsonl`，并按 A/B 映射计算 `preference_win_rate.csv`。
 
-按 README 复现 `answers.jsonl`、`errors.jsonl` 和数据质量报告后，SFT 按源文件行序构造三组各 20 对。RM 按误判文件首次出现顺序去重，候选按文件顺序选择同分异答。每组从 `random.Random(42)` 重新开始，依每条 `getrandbits(1)` 的结果交换 A/B，1 时交换。盲审后的 A/B 映射已保存在本页中；可按原始 ID、组合和 A 位重新核对。裁决、维度分数和依据由 Codex 读题与答案后逐条写出。去重、清洗和可见长度用本地源文件与固定版本 Tokenizer 复算。
+按复现指南生成 `answers.jsonl`、`errors.jsonl` 和数据质量报告后，SFT 按源文件行序构造三组各 20 对。RM 按误判文件首次出现顺序去重，候选按文件顺序选择同分异答。每组从 `random.Random(42)` 重新开始，依每条 `getrandbits(1)` 的结果交换 A/B，1 时交换。盲审后的 A/B 映射已保存在本页中；可按原始 ID、组合和 A 位重新核对。裁决、维度分数和依据由 Codex 读题与答案后逐条写出。去重、清洗和可见长度用本地源文件与固定版本 Tokenizer 复算。[复现指南](../REPRODUCIBILITY.md)
 
 DPO 先按生成文件行序建立 Base 对 DPO、5K SFT 对 DPO 两组。使用同一个 `random.Random(42)` 实例为 40 对依次抽取换位位值，再打乱题目顺序并分配 D01–D40。模型映射和裁决均保存在上表。DPO 评分以已保存的 192 token 上限回答为准。E5 以生成文件行序建立 PPO 对 DPO 的 20 对。再用 `Random(42).sample(range(20), 10)` 的返回顺序建立 PPO 对 5K SFT、PPO 对 Base 的各 10 对。三个组合共用另一个种子为 42 的 RNG，依次决定换位、打乱整组顺序并分配 P01–P40。原始题号、位置映射和裁决保存在上述表格。 [PPO 与 E5 实验记录](PPO_RESULTS.md)
 

@@ -46,4 +46,4 @@
 
 ![v1 数据清洗前后的正文长度分布](assets/data_lengths.png)
 
-本页展示 v1 的聚合统计。运行 README 的发布命令可在 `outputs/data_quality/DATA_QUALITY_REPORT.md` 复算。 [数据准备](../README.md#数据准备) · [数据卡](DATA_CARD.md)
+本页展示 v1 的聚合统计。运行复现指南中的数据发布命令可在 `outputs/data_quality/DATA_QUALITY_REPORT.md` 复算。 [数据准备](../REPRODUCIBILITY.md#数据准备) · [数据卡](DATA_CARD.md)

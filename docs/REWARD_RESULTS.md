@@ -67,4 +67,4 @@ Codex 按固定规约复核了 30 条最小分差记录，去重后为 18 题。
 
 ## 复现记录
 
-在项目根目录按 README 的 Reward Model 小节准备数据、训练三组并运行独立评测。训练和显存表取自 `outputs/models/reward/<run>/run.json` 与 `metrics.json`，E3 条数取自 `outputs/reward_ablation/v1-protocol/data.json`，移除原因由两份对照 JSONL 的 ID 差集关联 `outputs/data_quality/rejected_samples.jsonl` 得到。测试表和长度统计来自 `outputs/reward_evaluation/v1-e3/metrics.json`，逐题比较来自同目录 `scores.jsonl`，案例附有原文的记录在 `errors.jsonl`。本 Markdown 为基于这些产物的整理记录。 [README 中的「Reward Model 训练与 E3」](../README.md)
+在项目根目录按复现指南的 Reward Model 小节准备数据、训练三组并运行独立评测。训练和显存表取自 `outputs/models/reward/<run>/run.json` 与 `metrics.json`，E3 条数取自 `outputs/reward_ablation/v1-protocol/data.json`，移除原因由两份对照 JSONL 的 ID 差集关联 `outputs/data_quality/rejected_samples.jsonl` 得到。测试表和长度统计来自 `outputs/reward_evaluation/v1-e3/metrics.json`，逐题比较来自同目录 `scores.jsonl`，案例附有原文的记录在 `errors.jsonl`。本 Markdown 为基于这些产物的整理记录。 [Reward Model 训练与 E3 复现步骤](../REPRODUCIBILITY.md#reward-model-训练与-e3)

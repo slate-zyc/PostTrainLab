@@ -56,7 +56,7 @@
 
 ## 复现设置
 
-1. 按 [README](../README.md) 准备 v1 数据并运行 `prepare_sft_ablation.py --samples 384`。
+1. 按复现指南准备 v1 数据并运行 `prepare_sft_ablation.py --samples 384`。[数据准备](../REPRODUCIBILITY.md#数据准备)
 2. E1 将生成的 `cleaned.jsonl` 或 `uncleaned.jsonl` 传给 `train_sft.py --train-file`。清洗前等量组再传 `--train-samples 257`。
 3. E2 通过 `train_sft.py --train-samples 2000` 和 `--train-samples 5000` 取样。五组均使用 `--eval-samples 128 --device cuda` 和独立输出目录。
 4. 用 `evaluate_models.py --adapter` 依次传入五份 Adapter，使用 `--count 20 --seed 42 --max-new-tokens 192 --batch-size 20` 生成对照。

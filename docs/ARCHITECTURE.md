@@ -41,7 +41,7 @@ SFT 通过示范回答得到面向指令的隐藏表示。RM 继承这份表示�
 | `scripts/` | 数据、训练、评测和汇总的运行入口 |
 | `tests/` | 数据、损失、掩码、续训及来源验证 |
 
-实际权重和测试路径由各跑次的 `run.json` 记录。汇总命令生成 `outputs/tables/model_manifest.json`，列出各组配置、权重和评测文件。 [README 复现命令](../README.md)
+实际权重和测试路径由各跑次的 `run.json` 记录。汇总命令生成 `outputs/tables/model_manifest.json`，列出各组配置、权重和评测文件。 [复现指南](../REPRODUCIBILITY.md)
 
 ## 本地 6 GB GPU
 

@@ -45,13 +45,13 @@ v1 测试集的 520 对上游分数严格区分，73 对上游同分。后者表
 
 ## 工程复验
 
-- **新环境。** 使用独立的 Windows x86_64 Python 3.11.18 虚拟环境，安装官方 CUDA 13.0 PyTorch wheel 和 PyPI 依赖，再以可编辑模式安装项目。升级到 pip 26.3.1 后完成安装，59 项依赖版本全部与锁定文件一致。项目从 `src/posttrainlab` 导入，`pip check` 和 30 项单元测试通过。Tiny SFT 在 CPU 与 RTX 3060 Laptop 上均通过，Tiny PPO 在 CPU 上完成 8 次更新。 [安装与验证命令](../README.md#环境与运行)
-- **Trainer 续训。** SFT、RM、DPO 分别使用同一个小型 Qwen2 Base、v1 实际样本及固定 Tokenizer。一条路线连续训练两步，另一条在第 1 步保存后中断并恢复到第 2 步。CPU 和 CUDA 各运行一次，三个阶段在两种设备上都对齐了四个训练微批。逐元素核对最终导出的 Adapter、第 2 步检查点的权重及优化器张量，最大绝对差均为 0。 [续训复验命令](../README.md#覆盖与断点续训)
+- **新环境。** 使用独立的 Windows x86_64 Python 3.11.18 虚拟环境，安装官方 CUDA 13.0 PyTorch wheel 和 PyPI 依赖，再以可编辑模式安装项目。升级到 pip 26.3.1 后完成安装，59 项依赖版本全部与锁定文件一致。项目从 `src/posttrainlab` 导入，`pip check` 和 30 项单元测试通过。Tiny SFT 在 CPU 与 RTX 3060 Laptop 上均通过，Tiny PPO 在 CPU 上完成 8 次更新。 [安装与验证命令](../REPRODUCIBILITY.md#环境与运行)
+- **Trainer 续训。** SFT、RM、DPO 分别使用同一个小型 Qwen2 Base、v1 实际样本及固定 Tokenizer。一条路线连续训练两步，另一条在第 1 步保存后中断并恢复到第 2 步。CPU 和 CUDA 各运行一次，三个阶段在两种设备上都对齐了四个训练微批。逐元素核对最终导出的 Adapter、第 2 步检查点的权重及优化器张量，最大绝对差均为 0。 [续训复验命令](../REPRODUCIBILITY.md#覆盖与断点续训)
 - **真实 PPO 续训。** 用 8 个 Prompt 在 CUDA 上完成两批。第 8 步保存后中断，恢复后与连续训练同为 16 步，8 条训练回答的 Prompt ID 和生成 token ID 逐条一致。最终 Policy 和 Value 权重最大绝对差分别为 `1.90 × 10⁻⁵` 和 `4.42 × 10⁻⁶`。这组结果来自当前代码下的小规模真实 CUDA 实测。 [续训记录](../学习笔记.md#114-为什么要在一整批-rollout-更新完后再保存)
 
 ## 产物与复核入口
 
-运行 `python scripts/summarize_experiments.py` 可复算 CSV、Judge JSONL 和总览图。 [复现命令与文件说明](../README.md#汇总与扩展评测)
+运行 `python scripts/summarize_experiments.py` 可复算 CSV、Judge JSONL 和总览图。 [复现命令与文件说明](../REPRODUCIBILITY.md#汇总与扩展评测)
 
 - [数据质量](DATA_QUALITY.md) · [SFT E1/E2](SFT_RESULTS.md) · [Reward Model E3](REWARD_RESULTS.md)
 - [DPO E4](DPO_RESULTS.md) · [PPO E5](PPO_RESULTS.md) · [局限与适用范围](LIMITATIONS.md)
