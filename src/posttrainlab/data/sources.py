@@ -8,6 +8,7 @@
 """
 
 import json
+import os
 import re
 import tempfile     # 创建和管理临时文件、临时目录
 from datetime import UTC, datetime
@@ -37,7 +38,18 @@ def read_yaml(path: Path) -> dict:
     输出
         返回解析结果。项目的配置文件最外层约定为字典。
     """
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    output_root = os.environ.get("POSTTRAINLAB_OUTPUT_ROOT")
+    if output_root:
+        locations = [
+            (config, "output_dir"), (config.get("model", {}), "sft_adapter"),
+            (config.get("reward", {}), "adapter"), (config.get("evaluation", {}), "dpo_adapter"),
+        ]
+        for section, key in locations:
+            value = section.get(key)
+            if isinstance(value, str) and value.startswith("outputs/"):
+                section[key] = (Path(output_root) / value.removeprefix("outputs/")).as_posix()
+    return config
 
 
 def read_jsonl(path: Path) -> Iterator[Any]:
@@ -103,13 +115,15 @@ def write_jsonl(path: Path, rows) -> None:
     write_text(path, text)
 
 
-def write_pretty_json(path: Path, rows):
-    """美化 json 格式，便于人工核查.
+def write_pretty_json(path: Path, rows: list[dict]) -> None:
+    """将复核记录保存为便于阅读的 JSON 数组。
 
-    生成一条 json，而不是标准的 jsonl 格式
+    输入
+        path 是输出文件，rows 是待复核的字典列表。
+    输出
+        返回 None，以缩进的 JSON 一次性写入完整数组。
     """
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(rows, f, ensure_ascii=False, indent=2)
+    write_json(path, rows)
 
 # ============================================================
 # 原始数据：Hugging Face 流式抽样 → 固定本地 JSONL
@@ -145,6 +159,51 @@ def raw_sample_path(
     return PROJECT_DIR / "data" / "raw" / tag / name
 
 
+def sample_origin(
+    dataset_id: str, split: str, count: int, seed: int, buffer_size: int, source: dict, source_file: str | None,
+) -> dict:
+    """整理决定缓存内容的 Hugging Face 来源和抽样参数。
+
+    输入
+        数据集、拆分、抽样配置，以及固定提交与可选分片。
+    输出
+        返回能与旧数据清单或最新来源记录直接比较的字典。
+    """
+    return {
+        "dataset_id": dataset_id, "revision": source["revision"],
+        "data_dir": source.get("data_dir"), "upstream_file": source_file,
+        "split": split, "rows": count, "seed": seed, "shuffle_buffer": buffer_size,
+    }
+
+
+def known_sample_origin(raw_path: Path, expected: dict) -> bool:
+    """核对现有缓存的来源，在可追溯时接入旧 v1 下载记录。
+
+    输入
+        raw_path 是缓存 JSONL，expected 是本次要求的来源。
+    输出
+        有可信来源时返回 True，尚无记录时返回 False。
+        有记录却与配置不同则提示提升本地缓存版本。
+    """
+    sidecar = raw_path.with_suffix(".source.json")
+    rows = []
+    if sidecar.is_file():
+        rows = [json.loads(sidecar.read_text(encoding="utf-8"))]
+    else:
+        legacy = PROJECT_DIR / "data/manifests/dataset_v1.json"
+        if legacy.is_file():
+            datasets = json.loads(legacy.read_text(encoding="utf-8"))["datasets"]
+            rows = [
+                row for dataset in datasets.values() for row in dataset["raw_sources"].values()
+                if (PROJECT_DIR / row["file"]).resolve() == raw_path.resolve()
+                and row["downloaded_at_utc"] == datetime.fromtimestamp(raw_path.stat().st_mtime, UTC).isoformat()
+            ]
+    for row in rows:
+        if {key: row.get(key) for key in expected} != expected:
+            raise ValueError(f"{raw_path} 对应另一份 Hugging Face 来源，请递增 cache_version")
+    return bool(rows)
+
+
 def download_raw_sample(
     dataset_id: str, split: str, count: int, seed: int, buffer_size: int, source: dict,
     source_file: str | None = None,
@@ -163,11 +222,15 @@ def download_raw_sample(
     """
     revision = source["revision"]
     raw_path = raw_sample_path(dataset_id, split, count, seed, buffer_size, source, source_file)
+    origin = sample_origin(dataset_id, split, count, seed, buffer_size, source, source_file)
+    sidecar = raw_path.with_suffix(".source.json")
     raw_path.parent.mkdir(parents=True, exist_ok=True)
 
     # 同一批原始样本只写一次。后续清洗、审查和复跑读取这一份。
     with FileLock(str(raw_path) + ".lock"):
-        if not raw_path.exists():
+        if raw_path.is_file() and known_sample_origin(raw_path, origin):
+            write_json(sidecar, origin)
+        else:
             print(f"从 Hugging Face 读取 {dataset_id} / {split}，目标 {count} 条", flush=True)
             for attempt in range(3):    # 最多重试三次
                 try:
@@ -192,7 +255,12 @@ def download_raw_sample(
                     rows = list(data.shuffle(seed=seed, buffer_size=buffer_size).take(count))
                     if len(rows) != count:
                         raise ValueError(f"{split} 实际读取 {len(rows)} 条，预期 {count} 条")
-                    write_jsonl(raw_path, rows)
+                    if raw_path.is_file():
+                        if list(read_jsonl(raw_path)) != rows:
+                            raise ValueError(f"{raw_path} 与当前上游样本不同，请递增 cache_version")
+                    else:
+                        write_jsonl(raw_path, rows)
+                    write_json(sidecar, origin)
                     break
                 except (ConnectionError, TimeoutError, TransportError):
                     if attempt == 2:
@@ -219,21 +287,17 @@ def read_raw_sample(
     raw_path = raw_sample_path(dataset_id, split, count, seed, buffer_size, source, source_file)
     if not raw_path.is_file():
         raise FileNotFoundError(f"缺少 {raw_path}，请先运行 scripts/download_datasets.py")
+    origin = sample_origin(dataset_id, split, count, seed, buffer_size, source, source_file)
+    if not known_sample_origin(raw_path, origin):
+        raise ValueError(f"{raw_path} 缺少来源记录，请先用 scripts/download_datasets.py 核对上游")
     rows = list(read_jsonl(raw_path))       # list[dict]
     if len(rows) != count:
         raise ValueError(f"{raw_path} 有 {len(rows)} 条，预期 {count} 条")
 
     metadata = {
-        "dataset_id": dataset_id,
+        **origin,
         "url": f"https://huggingface.co/datasets/{dataset_id}/tree/{revision}",
-        "revision": revision,
         "license": source["license"],
-        "data_dir": source.get("data_dir"),
-        "upstream_file": source_file,
-        "split": split,
-        "rows": count,
-        "seed": seed,
-        "shuffle_buffer": buffer_size,
         "file": raw_path.relative_to(PROJECT_DIR).as_posix(),  # 清单用项目相对路径，便于在其他机器上复用
         "downloaded_at_utc": datetime.fromtimestamp(raw_path.stat().st_mtime, UTC).isoformat(),     # 文件最后一次修改时间
     }

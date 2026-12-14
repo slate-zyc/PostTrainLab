@@ -67,11 +67,11 @@ class PromptIndex:
         self.exact: dict[str, str] = {}     # 键是规范化后的文本，值是样本 ID（字符串）
         self.buckets: dict[tuple[str, str], list[str]] = defaultdict(list)      # 键是 signature() 产出的锚点（eg: ("prefix", text[:16])），值是规范化文本列表
 
-    def find(self, text: str) -> tuple[str, str, float] | None:
+    def find(self, text: str, exact_only: bool = False) -> tuple[str, str, float] | None:
         """检查一条 Prompt 是否与已保留样本重复。
 
         输入
-            text 是待比较的原始用户消息。
+            text 是待比较的原始用户消息，exact_only 只比较规范化全文。
         输出
             命中时返回 (原因, 已保留样本 ID, 分数)，没有命中时返回 None。
             先找规范化文本完全相同的样本，再检查共用首部或尾部的候选。
@@ -80,6 +80,8 @@ class PromptIndex:
         # 精确查找
         if normalized in self.exact:
             return "exact_prompt_duplicate", self.exact[normalized], 100.0
+        if exact_only:
+            return None
         # 同一个候选可能同时匹配首部和尾部，先合并再计算相似度。
         # dict.fromkeys() 是 Python 字典的类方法，用来快速创建一个新字典：把可迭代对象中的元素作为键，所有键统一映射到同一个值（默认是 None）。
         candidates = dict.fromkeys(
@@ -110,12 +112,13 @@ class PromptIndex:
 # 跨数据集去重和训练/验证划分
 # ============================================================
 
-def split_datasets(inputs: dict, configs: dict) -> tuple[dict, list[dict]]:
+def split_datasets(inputs: dict, configs: dict, version: str = "v1") -> tuple[dict, list[dict]]:
     """联合保留测试题、剔除重复问题，再划分训练与验证集。
 
     输入
         inputs[kind][split] 是 SFT 和 Preference 的官方 train、test 样本列表（report.py 使用中间数据）。
         configs["sft"]、configs["preference"] 包含近似去重阈值、随机种子和验证集比例。
+        version 为 v2 时，训练近似过滤仅针对测试题，保留共享模板的不同训练任务。
     输出
         返回 (outputs, duplicates)。outputs 按数据类型和新拆分存放样本，去重且加入验证集，
         duplicates 记录被剔除样本、匹配对象、原因和分数。
@@ -127,6 +130,7 @@ def split_datasets(inputs: dict, configs: dict) -> tuple[dict, list[dict]]:
     kinds = ("sft", "preference")
     threshold = min(configs[kind]["near_duplicate_threshold"] for kind in kinds)  # 跨数据源使用统一阈值，取两个设置中较低的值
     index = PromptIndex(threshold)      # 实例化，全局共用的去重索引，SFT 与 Preference 之间的样本会互相去重
+    test_index = PromptIndex(threshold)
     outputs = {kind: {"train": [], "test": []} for kind in kinds}
     duplicates = []     # 记录所有因去重被剔除样本的列表，每个元素是一个 dict
 
@@ -135,7 +139,10 @@ def split_datasets(inputs: dict, configs: dict) -> tuple[dict, list[dict]]:
         for kind in kinds:
             for row in inputs[kind][split]:
                 text = prompt_text(row)
-                duplicate = index.find(text)
+                train_v2 = version == "v2" and split == "train"
+                duplicate = index.find(text, exact_only=train_v2)
+                if train_v2 and duplicate is None:
+                    duplicate = test_index.find(text)
                 if duplicate:
                     reason, matched_id, score = duplicate
                     duplicates.append({
@@ -146,6 +153,8 @@ def split_datasets(inputs: dict, configs: dict) -> tuple[dict, list[dict]]:
 
                 # else 部分，即没有被去重才执行
                 index.add(text, row["id"])
+                if version == "v2" and split == "test":
+                    test_index.add(text, row["id"])
                 outputs[kind][split].append(row)
 
     for kind in kinds:

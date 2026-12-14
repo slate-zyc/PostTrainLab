@@ -18,6 +18,8 @@ dependencies = [
     "pydantic",
     "filelock",
     "httpx2",
+    "huggingface_hub",
+    "safetensors",
     "rapidfuzz",
     "matplotlib",
     "numpy",

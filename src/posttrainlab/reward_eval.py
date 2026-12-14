@@ -220,7 +220,11 @@ def evaluate_reward(
     reference_encoding = None
     for checkpoint in checkpoints:
         model, tokenizer = load_reward_model(config, checkpoint, device)    # 评估模式
-        dataset, test_stats = load_reward_dataset(test_path, tokenizer, config["data"]["max_length"], eval_samples)
+        data = config["data"]
+        dataset, test_stats = load_reward_dataset(
+            test_path, tokenizer, data["max_length"], eval_samples,
+            prompt_truncation=data.get("prompt_truncation", "tail"),
+        )
         encoding = dataset.to_dict()  # 核对样本顺序、两侧 token 和截断长度均一致。
         if reference_encoding is None:
             reference_encoding = encoding
@@ -230,6 +234,16 @@ def evaluate_reward(
         # 步骤三：保存每个模型对同一批样本的分数，并计算可横向比较的指标。
         records = score_pairs(model, tokenizer, dataset, device, batch_size)
         metrics = summarize_scores(records)
+        groups = {"truncated": [], "untruncated": []}
+        for pair, row in zip(dataset, records, strict=True):
+            flags = {f"{name}_truncated": pair[f"{name}_truncated"] for name in ("prompt", "chosen", "rejected")}
+            row.update(flags)
+            group = "truncated" if any(flags.values()) else "untruncated"
+            groups[group].append(row)
+        metrics["by_truncation"] = {
+            group: {"pairs": len(rows), "pairwise_accuracy": sum(row["correct"] for row in rows) / len(rows)}
+            for group, rows in groups.items() if rows
+        }
         label = checkpoint.parent.name if checkpoint.name == "adapter" else f"{checkpoint.parent.name}/{checkpoint.name}"
         checkpoint_path = checkpoint.as_posix()
         plot_runs.append((label, records))

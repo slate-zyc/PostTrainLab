@@ -16,11 +16,13 @@ from pathlib import Path
 from time import perf_counter
 
 import torch
-from peft import PeftConfig, PeftModel, get_peft_model_state_dict
-from transformers import AutoModelForCausalLM, AutoTokenizer, set_seed
+from peft import PeftModel
+from transformers import set_seed
 from trl import DPOConfig, DPOTrainer
 
 from posttrainlab.data.sources import PROJECT_DIR, write_json
+from posttrainlab.modeling import adapter_snapshot, load_causal_base as load_dpo_base
+from posttrainlab.runs import runtime_info, trainer_directory
 from posttrainlab.dpo_loss import dpo_loss      # 这里主要用于验证 TRL 的损失计算，而不直接承担训练过程中的损失计算
 from posttrainlab.reward import plot_reward_loss
 from posttrainlab.reward_data import load_reward_dataset
@@ -77,49 +79,10 @@ def load_dpo_split(config: dict, tokenizer, split: str, limit: int | None = None
     data = config["data"]
     manifest = json.loads((PROJECT_DIR / data["manifest"]).read_text(encoding="utf-8"))
     path = PROJECT_DIR / manifest["datasets"]["preference"]["splits"][split]["file"]
-    pairs, stats = load_reward_dataset(path, tokenizer, data["max_length"], limit, seed)
+    pairs, stats = load_reward_dataset(path, tokenizer, data["max_length"], limit, seed, data.get("prompt_truncation", "tail"))
     # Dataset 的 map() 还具有缓存、批量处理等能力
     # remove_columns=pairs.column_names: 删除原有数据字段，只保留映射函数返回的字段。
     return pairs.map(to_dpo_pair, remove_columns=pairs.column_names), {"data_version": manifest["version"], **stats}
-
-
-def load_dpo_base(model_config: dict, device: str):
-    """加载与 SFT 一致的未合并因果模型和 Tokenizer。
-
-    输入
-        model_config 含 Base 名称、固定提交和 SFT Adapter 路径，device 决定计算精度。
-    输出
-        返回 (Base 模型, Tokenizer)。调用方在这个 Base 上安装两份 LoRA。
-    """
-    adapter = PROJECT_DIR / model_config["sft_adapter"]
-    sft = PeftConfig.from_pretrained(adapter)
-    model_id, revision = model_config["name_or_path"], model_config["revision"]
-    if (sft.base_model_name_or_path, sft.revision) != (model_id, revision):
-        raise ValueError("DPO 的 Base 版本与 SFT Adapter 记录不一致")
-
-    dtype = torch.float32
-    if device == "cuda":
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision, token=False, trust_remote_code=False)
-    base = AutoModelForCausalLM.from_pretrained(
-        model_id, revision=revision, dtype=dtype, token=False, trust_remote_code=False,
-    )
-    base.config.use_cache = False  # 训练及序列评分一次处理整段输入。
-    return base, tokenizer
-
-
-def adapter_snapshot(model, name: str) -> dict:
-    """复制当前 Adapter 张量，供训练前后逐项比较。
-
-    输入
-        model 是含一个或多个 LoRA 的 PEFT 模型，name 指定要检查的 Adapter。
-    输出
-        返回按无 Adapter 后缀的参数名索引的独立 CPU 张量。
-    """
-    # 提取指定 PEFT Adapter 对应的权重及相关保存参数
-    # save_embedding_layers=False 表示不额外保存 Embedding 层
-    state = get_peft_model_state_dict(model, adapter_name=name, save_embedding_layers=False)
-    return {key: value.detach().cpu().clone() for key, value in state.items()}
 
 
 @torch.no_grad()
@@ -189,17 +152,23 @@ def check_trl_loss(trainer, beta: float) -> dict:
     return {"local_loss": manual.mean().item(), "trl_loss": official.item()}    # .item() 将只有一个元素的 Tensor 转换成 Python 标量
 
 
-def train_dpo(config: dict, output_dir: Path, device: str, max_steps: int) -> None:
+def train_dpo(
+    config: dict, output_dir: Path, device: str, max_steps: int,
+    resume: Path | None = None, save_steps: int | None = None,
+) -> None:
     """训练一个 Beta 的 Policy 并验证 Reference 权重保持冻结。
 
     输入
         config 含模型、训练数据和 Beta，output_dir 是本次产物目录。
         device 为 cpu 或 cuda，max_steps 为 -1 时按配置的 epoch 训练。
+        resume 用于读取训练检查点，save_steps 控制每隔多少次更新保存。
     输出
         返回 None。保存可直接加载到原始 Base 的 Policy 和运行检查记录。
     """
     # --- 步骤一：固定随机种子、准备权重和两份偏好数据 ---
     beta, training, data = config["beta"], config["training"], config["data"]
+    if max_steps == 1:
+        training = {**training, "warmup_steps": 0}  # 唯一一次更新使用非零学习率。
     if not math.isfinite(beta) or beta <= 0:
         raise ValueError("DPO beta 必须为有限正数")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -213,13 +182,19 @@ def train_dpo(config: dict, output_dir: Path, device: str, max_steps: int) -> No
     validation, validation_stats = load_dpo_split(config, tokenizer, "validation", data["eval_samples"])
     # 将 SFT 阶段训练完成的 LoRA 权重加载到 Base Model 上
     # is_trainable=True 表示加载后的 Adapter 可以继续训练
+    sft = PROJECT_DIR / config["model"]["sft_adapter"]
     model = PeftModel.from_pretrained(
-        base, PROJECT_DIR / config["model"]["sft_adapter"], is_trainable=True,  # 继续更新现有 SFT LoRA。
+        base, sft, is_trainable=True,  # 继续更新现有 SFT LoRA。
     )   # 执行这段代码后，模型中只有一个 Adapter，默认名称为 "default"，其权重来自 SFT
 
     # --- 步骤二：交给 TRL 建立冻结副本，并检查训练对象 ---
+    plan = {
+        "config": config, "effective_training": training, "device": device,
+        "max_steps": max_steps, "save_steps": save_steps, "train": train_stats, "validation": validation_stats,
+    }
+    checkpoints = trainer_directory(output_dir, plan, resume)
     args = DPOConfig(
-        output_dir=str(output_dir),
+        output_dir=str(checkpoints),
         **training,
         max_steps=max_steps,
         beta=beta,
@@ -232,9 +207,11 @@ def train_dpo(config: dict, output_dir: Path, device: str, max_steps: int) -> No
         dataloader_num_workers=0,   # 不启用额外的 DataLoader Worker 进程，由主进程完成数据加载
         dataloader_pin_memory=use_cuda,     # 使用 GPU 训练时启用固定页内存，Pinned Memory 有利于提高 CPU 内存向 GPU 显存传输的效率，并支持更有效的异步数据传输
         optim="adamw_torch",
-        eval_on_start=True,
+        eval_on_start=resume is None,
         eval_strategy="epoch",
-        save_strategy="no",  # 正式对照跑固定一轮，结束后只导出 Policy Adapter。
+        save_strategy="steps" if save_steps else "epoch",
+        save_steps=save_steps or 500,
+        save_total_limit=2,
         prediction_loss_only=True,      # 评估时主要返回损失，不要求保留完整预测输出用于常规 compute_metrics 流程。
         logging_first_step=True,
         disable_tqdm=True,
@@ -263,11 +240,20 @@ def train_dpo(config: dict, output_dir: Path, device: str, max_steps: int) -> No
     ):
         raise RuntimeError("DPO 初始化错误：Policy/Reference 应同权重，且只有 Policy 可训练")
 
+    manifest = json.loads((PROJECT_DIR / data["manifest"]).read_text(encoding="utf-8"))
+    preference = manifest["datasets"]["preference"]
     write_json(output_dir / "run.json", {
         "run_id": output_dir.name,
         "started_at_utc": datetime.now(UTC).isoformat(),
         "config": config,
         "max_steps": max_steps,
+        "effective_training": training,
+        "runtime": runtime_info(device, base.dtype),
+        "data_version": manifest["version"],
+        "data_sources": preference["raw_sources"],
+        "data_preprocessing": preference["config"],
+        "checkpoint_dir": str(checkpoints),
+        "resumed_from": str(resume) if resume else None,
         "git": git_snapshot(),
         "train": train_stats,
         "validation": validation_stats,
@@ -282,7 +268,7 @@ def train_dpo(config: dict, output_dir: Path, device: str, max_steps: int) -> No
 
     # --- 步骤三：训练及验证，检查 Reference 与 Policy 的实际更新 ---
     start = perf_counter()
-    result = trainer.train()
+    result = trainer.train(resume_from_checkpoint=str(resume) if resume else None)
     elapsed = perf_counter() - start
     history = trainer.state.log_history
     initial = next(row["eval_loss"] for row in history if "eval_loss" in row)

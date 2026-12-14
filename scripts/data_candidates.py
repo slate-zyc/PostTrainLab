@@ -5,7 +5,7 @@
     项目配置、data/raw/ 下的候选样本和 固定版本的 Qwen 分词器 。
     缺少候选样本时，先运行 python scripts/download_datasets.py --mode audit。
 输出
-    outputs/data_quality/candidates/ 下的两份 cleaning_preview.jso
+    outputs/data_quality/candidates/ 下的两份 cleaning_preview.json。
 运行方式
     在项目根目录运行 python scripts/data_candidates.py。
 """
@@ -24,6 +24,13 @@ from posttrainlab.data.sources import (
 
 
 def main() -> None:
+    """从候选样本估算正式清洗规则的保留情况。
+
+    输入
+        读取候选抽样缓存、数据源配置及两份清洗 YAML。
+    输出
+        写入两份清洗预览，记录保留数、长度分位数与拒收原因。
+    """
     catalog = read_yaml(SOURCES_CONFIG)
     output_dir = PROJECT_DIR / "outputs" / "data_quality" / "candidates"
     previews = {}

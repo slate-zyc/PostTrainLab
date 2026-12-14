@@ -22,6 +22,7 @@ from pathlib import Path
 
 import torch
 
+from posttrainlab.runs import training_run
 from posttrainlab.data.sources import PROJECT_DIR, read_yaml
 from posttrainlab.reward import train_reward
 
@@ -44,7 +45,12 @@ def main() -> None:
     parser.add_argument("--eval-samples", type=int)
     parser.add_argument("--max-steps", type=int, default=-1)  # -1 时按 YAML 的 epoch 执行。
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--resume-from-checkpoint", type=Path)
+    parser.add_argument("--save-steps", type=int, help="每隔指定的优化器步数保存检查点")
     args = parser.parse_args()
+    if args.save_steps is not None and args.save_steps < 1:
+        parser.error("--save-steps 必须为正整数")
+    resume = args.resume_from_checkpoint.resolve() if args.resume_from_checkpoint else None
 
     # --- 步骤二：解析设备与本次输出目录，再调用训练主流程 ---
     config = read_yaml(args.config)
@@ -52,16 +58,19 @@ def main() -> None:
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
-    output_dir = args.output_dir or PROJECT_DIR / config["output_dir"] / stamp
-    train_reward(
-        config=config,
-        output_dir=output_dir.resolve(),
-        device=device,
-        train_samples=args.train_samples,
-        eval_samples=args.eval_samples,
-        max_steps=args.max_steps,
-        train_file=args.train_file,
-    )
+    output_dir = args.output_dir or (resume.parents[2] if resume else PROJECT_DIR / config["output_dir"] / stamp)
+    with training_run(output_dir.resolve()):
+        train_reward(
+            config=config,
+            output_dir=output_dir.resolve(),
+            device=device,
+            train_samples=args.train_samples,
+            eval_samples=args.eval_samples,
+            max_steps=args.max_steps,
+            train_file=args.train_file,
+            resume=resume,
+            save_steps=args.save_steps,
+        )
 
 
 if __name__ == "__main__":

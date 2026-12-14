@@ -34,6 +34,7 @@ from torch.nn import functional as F
 from transformers import AutoModelForSequenceClassification, AutoTokenizer, Trainer, TrainingArguments, set_seed
 
 from posttrainlab.data.sources import PROJECT_DIR, write_json
+from posttrainlab.runs import check_adapter, runtime_info, trainer_directory
 from posttrainlab.reward_data import collate_reward_pairs, load_reward_dataset
 from posttrainlab.sft import git_snapshot
 
@@ -171,6 +172,7 @@ def initialize_reward(base, model_config: dict) -> tuple[PeftModel, int]:
     """
     # --- 步骤一：沿用 SFT LoRA 的秩与目标层，明确本次需要保存 score 层 ---
     adapter = PROJECT_DIR / model_config["sft_adapter"]
+    check_adapter(adapter, model_config)
 
     lora = LoraConfig.from_pretrained(adapter)      # 加载预训练好的 lora 模型
 
@@ -226,6 +228,7 @@ def load_reward_model(config: dict, checkpoint: Path, device: str):
     输出
         返回处于评估模式的评分模型和 Tokenizer，可直接用于对话打分。
     """
+    check_adapter(checkpoint, config["model"])
     base, tokenizer = load_reward_base(config["model"], device)
     model = PeftModel.from_pretrained(base, checkpoint)  # 权重文件中同时含 LoRA 张量与评分头。
     return model.to(device).eval(), tokenizer
@@ -238,6 +241,7 @@ def load_reward_model(config: dict, checkpoint: Path, device: str):
 def train_reward(
     config: dict, output_dir: Path, device: str, train_samples: int | None,
     eval_samples: int | None, max_steps: int, train_file: Path | None = None,
+    resume: Path | None = None, save_steps: int | None = None,
 ) -> None:
     """在偏好数据上训练 Reward Model，并保存可独立重载的评分权重。
 
@@ -253,6 +257,8 @@ def train_reward(
     model_config = config["model"]
     data_config = config["data"]
     training = config["training"]
+    if max_steps == 1:
+        training = {**training, "warmup_steps": 0}  # 唯一一次更新使用非零学习率。
     set_seed(training["seed"])  # 固定头部初始化、样本顺序和 Trainer 随机状态。
     manifest = json.loads((PROJECT_DIR / data_config["manifest"]).read_text(encoding="utf-8"))
     preference = manifest["datasets"]["preference"]
@@ -266,8 +272,9 @@ def train_reward(
     if use_cuda:
         torch.cuda.reset_peak_memory_stats()  # 从本轮模型加载前开始记录 GPU 峰值。
     base, tokenizer = load_reward_base(model_config, device)
-    train_data, train_stats = load_reward_dataset(train_path, tokenizer, max_length, train_samples, training["seed"])
-    validation, val_stats = load_reward_dataset(validation_path, tokenizer, max_length, eval_samples)
+    truncation = data_config.get("prompt_truncation", "tail")
+    train_data, train_stats = load_reward_dataset(train_path, tokenizer, max_length, train_samples, training["seed"], truncation)
+    validation, val_stats = load_reward_dataset(validation_path, tokenizer, max_length, eval_samples, prompt_truncation=truncation)
     print(f"训练偏好对 {len(train_data)} 条，验证偏好对 {len(validation)} 条", flush=True)
 
     # --- 步骤三：初始化 Reward Model ---
@@ -277,9 +284,14 @@ def train_reward(
 
     # --- 步骤四：每批放入完整的偏好对，按验证 loss 选出最佳检查点 ---
     output_dir.mkdir(parents=True, exist_ok=True)
+    plan = {
+        "config": config, "effective_training": training, "device": device,
+        "max_steps": max_steps, "save_steps": save_steps, "train": train_stats, "validation": val_stats,
+    }
+    checkpoints = trainer_directory(output_dir, plan, resume)
     arguments = TrainingArguments(
-        output_dir=str(output_dir),
-        **training,  # 用 YAML 固定学习率、批量和梯度累积。
+        output_dir=str(checkpoints),
+        **training,
         max_steps=max_steps,
         use_cpu=not use_cuda,
         bf16=use_bf16,
@@ -294,9 +306,11 @@ def train_reward(
         # 所以需要保留所有列（包括自定义的）
         remove_unused_columns=False,
         label_names=["labels"],     # 告诉 Trainer 数据中名为 labels 的字段（是否为 chosen）是标签字段，Trainer 用配对标签计算梯度累积窗口内的实际样本数。
-        eval_strategy="epoch",      # 每个 Epoch 验证一次（还有 "steps" 选项，结合 eval_steps）
-        eval_on_start=True,         # 记录随机评分头的验证起点，训练开始前先评估。
-        save_strategy="epoch",      # 每个 Epoch 保存一次
+        eval_strategy="steps" if save_steps else "epoch",
+        eval_steps=save_steps,
+        eval_on_start=resume is None,         # 记录随机评分头的验证起点，训练开始前先评估。
+        save_strategy="steps" if save_steps else "epoch",
+        save_steps=save_steps or 500,
         save_total_limit=2,         # 最多保留 2 个 checkpoint（节省磁盘）
         load_best_model_at_end=True,        # 训练结束自动加载表现最好的 checkpoint
         metric_for_best_model="eval_loss",  # 指定使用哪个指标判断模型的好坏
@@ -325,9 +339,8 @@ def train_reward(
         compute_metrics=compute_reward_metrics,
     )
     trainer.model_accepts_loss_kwargs = False  # 配对样本数由自定义 loss 使用。
-    # 在自定义损失函数中，Trainer 可能会传入 num_items_in_batch，它表示当前梯度累积窗口内的实际样本数量
-    # 作用是按照实际 batch_size 计算损失（最后一个 Batch 可能不满）
-    # 但自定义 compute_reward_loss() 函数已经忽略这个参数改为自己计算实际偏好对数，所以不再需要处理这个参数
+    # compute_reward_loss() 用 num_items_in_batch 归一化整个梯度累积窗口的偏好对。
+    # 最后一个微批不足时，较少的偏好对按实际数量贡献梯度。
 
     # --- 步骤五：记录来源与参数，运行训练和验证 ---
     write_json(output_dir / "run.json", {
@@ -335,9 +348,14 @@ def train_reward(
         "started_at_utc": datetime.now(UTC).isoformat(),
         "config": config,
         "max_steps": max_steps,
+        "effective_training": training,
+        "runtime": runtime_info(device, base.dtype),
+        "checkpoint_dir": str(checkpoints),
+        "resumed_from": str(resume) if resume else None,
         "git": git_info,
         "data_version": manifest["version"],
         "data_sources": preference["raw_sources"],
+        "data_preprocessing": preference["config"],
         "train": train_stats,
         "validation": val_stats,
         "initialized_sft_lora_tensors": initialized_tensors,
@@ -351,7 +369,7 @@ def train_reward(
     })
 
     start = perf_counter()
-    result = trainer.train()
+    result = trainer.train(resume_from_checkpoint=str(resume) if resume else None)
     elapsed = perf_counter() - start
 
     # --- 步骤六：保存完整的评分 Adapter 和损失记录 ---

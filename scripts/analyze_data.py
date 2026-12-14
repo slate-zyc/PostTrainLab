@@ -25,17 +25,18 @@ def main() -> None:
     """从命令行读取两份数据配置并运行发布流程。
 
     输入
-        --sft-config 指定 SFT 配置，--preference-config 指定偏好配置。
+        --sft-config 和 --preference-config 指定数据配置，--version 选择发布规则。
     输出
         返回 None。构建数据版本，在终端打印版本号和各集合条数。
     """
     parser = argparse.ArgumentParser(description="划分并分析 SFT 与 Preference 数据")
     parser.add_argument("--sft-config", type=Path, default=PROJECT_DIR / "configs" / "data_sft.yaml")
     parser.add_argument("--preference-config", type=Path, default=PROJECT_DIR / "configs" / "data_preference.yaml")
+    parser.add_argument("--version", choices=("v1", "v2"), default="v1")
     args = parser.parse_args()
     # 两份配置一起交给发布流程，便于在不同数据源之间统一检查重复 Prompt。
     configs = {"sft": read_yaml(args.sft_config), "preference": read_yaml(args.preference_config)}
-    result = build_dataset_version(PROJECT_DIR, configs)
+    result = build_dataset_version(PROJECT_DIR, configs, args.version)
     print(f"数据版本 {result['version']}")
     for kind, dataset in result["datasets"].items():
         counts = {split: detail["rows"] for split, detail in dataset["splits"].items()}

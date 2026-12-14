@@ -13,6 +13,7 @@ import csv
 import io
 import json
 import random
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from matplotlib.figure import Figure        # 创建图表
 from matplotlib.mlab import GaussianKDE     # 核密度曲线
 
 from posttrainlab.data.sources import read_jsonl, write_json, write_jsonl, write_text, write_pretty_json
-from posttrainlab.data.split import split_datasets
+from posttrainlab.data.split import prompt_text, split_datasets
 
 KINDS = ("sft", "preference")
 SPLITS = ("train", "validation", "test")
@@ -118,6 +119,10 @@ def summarize(outputs: dict, manifests: dict, duplicates: list[dict]) -> dict:
             "reasons": dict(reasons),       # 所有数据筛选掉的原因和对应条数
             "categories": dict(Counter(row["metadata"]["task_category"] for row in rows)),  # 统计任务类别
             "languages": dict(Counter(row.get("language", row["metadata"].get("language")) for row in rows)),   # 统计语言
+            "prompts_with_non_latin_letters": sum(
+                any(char.isalpha() and "LATIN" not in unicodedata.name(char, "") for char in prompt_text(row))
+                for row in rows
+            ),
             "sources": dict(Counter(row["source"] for row in rows)),    # 统计数据来源（来自哪个数据集）
             "before_lengths": length_summary([values for stats in upstream.values() for values in stats["before_tokens"]]),  # 统计格式校验后但还未长度筛选时的长度分布
             "after_lengths": length_summary([row["metadata"]["tokens"] for row in rows]),   # 统计最终清洗后数据数据长度分布
@@ -232,9 +237,22 @@ def write_reports(directory: Path, version: str, outputs: dict, manifests: dict,
         lines.append(f"- {kind}：{detail or '本次没有过滤记录'}。")
     lines += [
         "", "## 清洗与划分", "",
-        "- 首条 user 消息作为分组键，先保护官方 Test，再排除精确和近似重复。近似比较只覆盖共享首部或尾部的候选。",
+        "- 首条 user 消息作为分组键，近似比较覆盖共享首部或尾部的候选。",
+        "- v1 在全局去除精确和近似重复。" if version == "v1" else
+        "- v2 在全局去除精确重复，训练记录仅与测试集做近似去重，测试集自身沿用 v1 规则。",
         "- 只对正文计算 Qwen token 长度。SFT 的回答长度包含所有 Assistant 回合，偏好数据以较长的回答计算总长。",
         "- 任务类型采用关键词粗分类。样本来源和标签生成方式见数据卡。",
+        "", "## 语言与文字", "",
+        "语言列来自数据源标注，非拉丁字母按首条用户消息的 Unicode 字符统计，可用于发现译文、例子或代码中的不同文字。",
+        "",
+        "| 数据 | 语言标注 | Prompt 含非拉丁字母 |",
+        "| --- | --- | ---: |",
+    ]
+    for kind in KINDS:
+        result = summary[kind]
+        labels = "，".join(f"{name} {count}" for name, count in result["languages"].items())
+        lines.append(f"| {kind} | {labels} | {result['prompts_with_non_latin_letters']} |")
+    lines += [
         "", "## 复核材料", "",
         "- `rejected_samples.jsonl` 记录所有过滤规则和原始行号，`duplicate_report.json` 记录精确和模糊匹配项。",
         "- `review_samples.jsonl` 为复核队列，是从每个数据集的训练集中随机抽出的 120 条样本。"
@@ -294,11 +312,12 @@ def write_data_card(path: Path, version: str, manifests: dict) -> None:
 # 生成稳定版本，最后发布清单
 # ============================================================
 
-def build_dataset_version(root: Path, configs: dict) -> dict:
-    """从中间数据生成并发布 v1 数据。
+def build_dataset_version(root: Path, configs: dict, version: str = DATASET_VERSION) -> dict:
+    """从中间数据生成指定版本的训练、验证和测试集。
 
     输入
         root 是项目目录，configs 同时包含 sft 和 preference 配置。
+        version 指定版本和近似去重规则。
     输出
         返回数据清单，包含版本、分区文件相对路径、条数和上游来源。
         且在目录中写入最终 JSONL、所有过滤掉的样本、质量报告及数据卡。
@@ -308,6 +327,8 @@ def build_dataset_version(root: Path, configs: dict) -> dict:
         最后写入清单，使训练入口可以按同一份清单定位文件。
     """
     report_dir = root / "outputs" / "data_quality"
+    if version != DATASET_VERSION:
+        report_dir /= version
     report_dir.mkdir(parents=True, exist_ok=True)
     with FileLock(str(report_dir / "build.lock")):
         inputs = {}         # 中间数据
@@ -317,8 +338,7 @@ def build_dataset_version(root: Path, configs: dict) -> dict:
             inputs[kind], manifests[kind], filtered = read_interim(root, kind, configs[kind])
             rejects.extend(filtered)
         # 两类数据联合去重；测试题保留，验证集由训练集划出。
-        outputs, duplicates = split_datasets(inputs, configs)   # 去重且加入验证集的数据；去重时移除的数据信息及原因
-        version = DATASET_VERSION
+        outputs, duplicates = split_datasets(inputs, configs, version)
         data_dir = root / "data" / "processed" / version
         result = {"version": version, "datasets": {}}
         for kind in KINDS:
@@ -341,7 +361,8 @@ def build_dataset_version(root: Path, configs: dict) -> dict:
         write_jsonl(report_dir / "rejected_samples.jsonl", rejects + duplicates)
         # 生成质量报告和数据卡
         write_reports(report_dir, version, outputs, manifests, duplicates)
-        write_data_card(root / "docs" / "DATA_CARD.md", version, manifests)
+        card = root / "docs" / "DATA_CARD.md" if version == DATASET_VERSION else report_dir / "DATA_CARD.md"
+        write_data_card(card, version, manifests)
         # 最后生成数据集清单
-        write_json(root / "data" / "manifests" / "dataset_v1.json", result)
-        return result       # data/manifests/dataset_v1.json
+        write_json(root / "data" / "manifests" / f"dataset_{version}.json", result)
+        return result

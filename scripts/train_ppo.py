@@ -31,8 +31,9 @@ from peft import LoraConfig, PeftConfig, PeftModel, TaskType, get_peft_model, se
 from safetensors.torch import save_file
 from transformers import Qwen2Config, Qwen2ForCausalLM, Qwen2ForSequenceClassification, set_seed
 
+from posttrainlab.runs import runtime_info, training_run
 from posttrainlab.data.sources import PROJECT_DIR, read_jsonl, read_yaml, write_json, write_jsonl
-from posttrainlab.dpo import adapter_snapshot, load_dpo_base
+from posttrainlab.modeling import adapter_snapshot, load_causal_base
 from posttrainlab.ppo import fit_prompt, optimize_ppo, stop_token_ids
 from posttrainlab.reward import load_reward_model
 from posttrainlab.sft import git_snapshot
@@ -131,7 +132,8 @@ def load_ppo_prompts(config: dict, tokenizer, budget: int) -> tuple[list[dict], 
         })
     return examples, {
         "data_version": manifest["version"], "file": path, "rows": count, "source_rows": len(rows),
-        "upstream": preference["raw_sources"]["train"], "prompt_budget": budget,
+        "upstream": preference["raw_sources"]["train"], "preprocessing": preference.get("config", {}),
+        "prompt_budget": budget,
         "truncated_prompts": sum(ex["original_prompt_tokens"] > budget for ex in examples),
     }
 
@@ -156,7 +158,7 @@ def train_real(config: dict, device: str, output: Path, checkpoint_file: Path | 
 
     # --- 步骤一：加载固定 Base，在同一 Base 上建立可训练 Policy 和冻结 Reference ---
     start = datetime.now(UTC).isoformat()
-    base, tokenizer = load_dpo_base(model_config, device)
+    base, tokenizer = load_causal_base(model_config, device)
     sft = PROJECT_DIR / model_config["sft_adapter"]
     policy = PeftModel.from_pretrained(base, sft, is_trainable=True)
     policy.load_adapter(sft, "ref", is_trainable=False)
@@ -193,6 +195,10 @@ def train_real(config: dict, device: str, output: Path, checkpoint_file: Path | 
     write_json(output / "run.json", {
         "run_id": output.name, "started_at_utc": start, "config": config,
         "source": data_stats, "prompt_ids": [row["id"] for row in examples],
+        "data_version": data_stats["data_version"],
+        "data_sources": {"train": data_stats["upstream"]},
+        "data_preprocessing": data_stats["preprocessing"],
+        "runtime": runtime_info(device, base.dtype),
         "git": git_info, "python": platform.python_version(),
         "stop_token_ids": stops, "pad_token_id": pad_id,
         "checkpoint_file": str(checkpoint_file) if checkpoint_file else None, "resumed": resume,
@@ -247,7 +253,8 @@ def main() -> None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     output = args.output_dir or PROJECT_DIR / cfg["output_dir"] / stamp
-    train_real(cfg, device, output, checkpoint_file, resume=args.resume_from_checkpoint is not None)
+    with training_run(output):
+        train_real(cfg, device, output, checkpoint_file, resume=args.resume_from_checkpoint is not None)
 
 
 if __name__ == "__main__":

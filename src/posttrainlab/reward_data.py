@@ -14,20 +14,21 @@ import torch
 from datasets import Dataset
 
 from posttrainlab.data.sources import read_jsonl
-from posttrainlab.sft_data import TURN_END
+from posttrainlab.sft_data import TURN_END, fit_prompt
 
 
 # ============================================================
 # 共同 Prompt → 两个回答 → 等预算截断
 # ============================================================
 
-def encode_reward_pair(row: dict, tokenizer, max_length: int) -> tuple[dict, bool]:
+def encode_reward_pair(row: dict, tokenizer, max_length: int, prompt_truncation: str = "tail") -> tuple[dict, bool]:
     """把一条偏好对编码成共享前缀的两个输入序列。
 
     输入
         row 是统一格式的偏好对，两个回答各含一条 assistant 消息。
         tokenizer 使用与 SFT 相同的 Qwen2.5 Chat Template。
         max_length 是单侧序列长度上限，至少为 3。
+        prompt_truncation 选 tail 保留末尾，或选 head_tail 保留首尾。
         一个输入序列包括 prompt + chosen/rejusted，后续送入奖励模型进行打分。
     输出
         返回 (features, truncated)。features 含样本 ID、类别、两侧 token 及保留正文的长度。
@@ -43,7 +44,9 @@ def encode_reward_pair(row: dict, tokenizer, max_length: int) -> tuple[dict, boo
         add_generation_prompt=True,  # 使回答接在 Qwen2.5 的 Assistant 角色头之后
         return_dict=False,      # 结合 tokenize=True 说明返回普通的 Token ID 列表
     )
-    shared_prompt = prompt_ids[-(max_length // 2):]  # 长 Prompt 留下末尾，同时为回答预留至少一半空间
+    budget = max_length // 2  # 两侧预留相同的回答预算和结束标记。
+    truncate = {"tail": lambda ids, size: ids[-size:], "head_tail": fit_prompt}
+    shared_prompt = truncate[prompt_truncation](prompt_ids, budget)
 
     # --- 步骤二：给两个回答分配相同的剩余预算 ---
     chosen = row["chosen"][0]["content"]
@@ -74,6 +77,9 @@ def encode_reward_pair(row: dict, tokenizer, max_length: int) -> tuple[dict, boo
         "prompt_tokens": len(shared_prompt),
         "chosen_tokens": len(chosen_kept),  # 保留的回答正文长度，不计 <|im_end|>
         "rejected_tokens": len(rejected_kept),
+        "prompt_truncated": len(shared_prompt) < len(prompt_ids),
+        "chosen_truncated": len(chosen_kept) < len(chosen_ids),
+        "rejected_truncated": len(rejected_kept) < len(rejected_ids),
     }, truncated
 
 
@@ -83,12 +89,14 @@ def encode_reward_pair(row: dict, tokenizer, max_length: int) -> tuple[dict, boo
 
 def load_reward_dataset(
     path: Path, tokenizer, max_length: int, limit: int | None = None, seed: int | None = None,
+    prompt_truncation: str = "tail",
 ) -> tuple[Dataset, dict]:
     """读取统一偏好数据并返回编码结果与统计。
 
     输入
         path 是清洗后或 E3 清洗前组的 JSONL，tokenizer 和 max_length 用于编码。
         limit 限制编码后纳入的对数，seed 固定抽样顺序。
+        prompt_truncation 指定共享 Prompt 保留哪一段。
     输出
         返回 (dataset, stats)。stats 记录检查、截断、跳过和实际纳入的样本数。
         原始回答相同或为空的样本仍纳入，用于在 E3 中反映原始数据质量。
@@ -105,7 +113,7 @@ def load_reward_dataset(
     features = []
     scanned = truncated = skipped = identical_raw = empty_raw = 0
     for row in rows:
-        pair, was_truncated = encode_reward_pair(row, tokenizer, max_length)
+        pair, was_truncated = encode_reward_pair(row, tokenizer, max_length, prompt_truncation)
         scanned += 1
         truncated += was_truncated
 
@@ -132,6 +140,11 @@ def load_reward_dataset(
         "scanned_rows": scanned,
         "rows": len(features),
         "truncated_rows": truncated,
+        "prompt_truncation": prompt_truncation,
+        "kept_truncation": {
+            name: sum(pair[f"{name}_truncated"] for pair in features)
+            for name in ("prompt", "chosen", "rejected")
+        },
         "skipped_indistinguishable": skipped,
         "identical_raw_pairs": identical_raw,
         "empty_raw_pairs": empty_raw,

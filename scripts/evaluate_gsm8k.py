@@ -19,7 +19,8 @@ from huggingface_hub import hf_hub_download
 from peft import PeftModel
 
 from posttrainlab.data.sources import PROJECT_DIR, read_yaml, write_json, write_jsonl
-from posttrainlab.dpo import load_dpo_base
+from posttrainlab.runs import check_adapter
+from posttrainlab.modeling import load_causal_base
 
 if __package__:
     from .evaluate_models import generate_answers
@@ -96,17 +97,19 @@ def main() -> None:
 
     # --- 步骤二：保留一份 Base，先评估原始模型再逐个重载 Adapter ---
     model_cfg = read_yaml(args.config)["model"]
+    records = [check_adapter(path, model_cfg) for path in args.adapter]
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    base, tokenizer = load_dpo_base(model_cfg, device)
+    base, tokenizer = load_causal_base(model_cfg, device)
     base.to(device).eval()
     tokenizer.padding_side = "left"
     samples, results = [], {}
     for adapter in [None, *args.adapter]:
         name = adapter.parent.name if adapter is not None else "base"
         model = PeftModel.from_pretrained(base, adapter).eval() if adapter is not None else base
-        answers = generate_answers(model, tokenizer, cases, args.max_new_tokens, args.batch_size)
+        traces = []
+        answers = generate_answers(model, tokenizer, cases, args.max_new_tokens, args.batch_size, traces)
         matched = marked = unparsed = 0
-        for case, answer in zip(cases, answers, strict=True):
+        for case, answer, trace in zip(cases, answers, traces, strict=True):
             predicted, explicit = extract_number(answer)
             method = "explicit" if explicit else "numeric_line"
             if predicted is None:
@@ -118,7 +121,7 @@ def main() -> None:
             samples.append({
                 "id": case["id"], "model": name, "question": case["question"],
                 "expected": case["expected"], "prediction": str(predicted) if predicted is not None else None,
-                "explicit_answer": explicit, "extraction": method, "correct": correct, "answer": answer,
+                "explicit_answer": explicit, "extraction": method, "correct": correct, "answer": answer, "generation": trace,
             })
         results[name] = {
             "correct": matched, "questions": len(cases), "explicit_answers": marked,
@@ -129,6 +132,8 @@ def main() -> None:
         print(f"GSM8K {name}：{matched}/{len(cases)}", flush=True)
 
     # --- 步骤三：保存原始文本和数值判定，便于复查截断与格式失败 ---
+    if records != [check_adapter(path, model_cfg) for path in args.adapter]:
+        raise ValueError("GSM8K 生成过程中 Adapter 已变化，请重新评测")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     write_jsonl(args.output_dir / "answers.jsonl", samples)
     write_json(args.output_dir / "metrics.json", {
@@ -136,6 +141,7 @@ def main() -> None:
         "seed": args.seed, "count": args.count, "max_new_tokens": args.max_new_tokens,
         "batch_size": args.batch_size, "device": device, "adapters": [str(path) for path in args.adapter],
         "results": results,
+        "adapter_records": records,
     })
 
 

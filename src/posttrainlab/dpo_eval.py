@@ -8,6 +8,7 @@
 """
 
 import json
+from datetime import datetime
 import re
 from pathlib import Path
 
@@ -17,8 +18,11 @@ from peft import PeftModel
 from torch.utils.data import DataLoader     # 负责将 Dataset 按 Batch 组织起来，方便批量评测
 from trl.trainer.dpo_trainer import DataCollatorForPreference   # 复用 TRL 的偏好数据整理器，完成 Chosen、Rejected 序列的拼接、Padding 和掩码构建
 
+from posttrainlab.runs import check_adapter
+from posttrainlab.sft_data import sample_evaluation_rows
 from posttrainlab.data.sources import PROJECT_DIR, read_jsonl, write_json, write_jsonl
-from posttrainlab.dpo import load_dpo_base, load_dpo_split
+from posttrainlab.dpo import load_dpo_split
+from posttrainlab.modeling import load_causal_base
 from posttrainlab.dpo_loss import dpo_loss
 
 
@@ -191,6 +195,71 @@ def summarize_dpo_scores(records: list[dict]) -> dict:
     }
 
 
+def validate_generation(config: dict, adapters: list[Path], answers: Path) -> list[dict]:
+    """核对同题生成使用的模型和题目，避免混入其他跑次的回答。
+
+    输入
+        config 固定 SFT 和测试来源。adapters 含本次评测的全部增量，answers 是原始生成文件。
+    输出
+        返回按原顺序读取的题目和回答。若同目录有 evaluation.json，按其种子回查抽题顺序。
+    """
+    rows = list(read_jsonl(answers))
+    ids = [row["id"] for row in rows]
+    if not rows or len(set(ids)) != len(rows):
+        raise ValueError("同题生成文件为空或存在重复的样本 ID")
+    paths = {path.resolve() for path in adapters}
+    if len(paths) != len(adapters):
+        raise ValueError("同题生成的 Adapter 路径必须互不相同")
+    manifest = json.loads((PROJECT_DIR / config["data"]["manifest"]).read_text(encoding="utf-8"))
+    test_path = manifest["datasets"]["sft"]["splits"]["test"]["file"]
+    test = {row["id"]: row for row in read_jsonl(PROJECT_DIR / test_path)}
+    metadata = answers.with_name("evaluation.json")
+    use_last_turn = False
+    if metadata.is_file():
+        run = json.loads(metadata.read_text(encoding="utf-8"))
+        model = config["model"]
+        if (
+            run["model"]["name_or_path"] != model["name_or_path"] or run["model"]["revision"] != model["revision"]
+            or run["data_version"] != manifest["version"] or (PROJECT_DIR / run["test_file"]).resolve() != (PROJECT_DIR / test_path).resolve()
+            or {Path(p).resolve() for p in run["adapters"]} != paths
+        ):
+            raise ValueError("生成设置中的 Base、Adapter 或测试集与本次评测不一致")
+        if "adapter_records" in run:
+            recorded = dict(zip((Path(p).resolve() for p in run["adapters"]), run["adapter_records"], strict=True))
+            if recorded != {path: check_adapter(path, model) for path in paths}:
+                raise ValueError("生成时的 Adapter 已变化，请用当前权重重新生成")
+        expected = sample_evaluation_rows(list(test.values()), run["count"], run["seed"], run.get("stratified", False))
+        use_last_turn = run.get("last_turn", False)
+        if ids != [row["id"] for row in expected]:
+            raise ValueError("同题生成的 ID、数量或顺序与抽样设置不符")
+
+    generated_at = answers.stat().st_mtime
+    for path in paths:
+        run_path = path.parent / "run.json"
+        if run_path.is_file():
+            recorded_run = json.loads(run_path.read_text(encoding="utf-8"))
+            check_adapter(path, config["model"])
+            if datetime.fromisoformat(recorded_run["started_at_utc"]).timestamp() > generated_at:
+                raise ValueError(f"{path} 已在同题回答生成后重训，请重新生成")
+
+    for row in rows:
+        sample_id = row["id"]
+        if sample_id not in test:
+            raise ValueError(f"{sample_id} 不属于当前 SFT 测试集")
+        messages = test[sample_id]["messages"]
+        turns = [i for i, message in enumerate(messages) if message["role"] == "user"]
+        target = turns[-1] if use_last_turn else turns[0]
+        if row["messages"] != messages[:target + 1]:
+            raise ValueError(f"{sample_id} 的 Prompt 与原题不同")
+        entries = row["adapters"]
+        if len(entries) != len(paths) or {Path(entry["path"]).resolve() for entry in entries} != paths:
+            raise ValueError(f"{sample_id} 缺少正确的 Adapter 回答")
+        texts = [row["base"]] + [entry["answer"] for entry in entries]
+        if any(not text.strip() for text in texts):
+            raise ValueError(f"{sample_id} 有空回答，请先核对生成结果")
+    return rows
+
+
 def summarize_generation(path: Path, tokenizer) -> dict:
     """从已经保存的同题生成文本计算长度、重复和拒答线索。
     前面的评测都是基于固定偏好数据集进行 Teacher Forcing 评分。这个函数则分析模型实际生成的回答
@@ -233,8 +302,10 @@ def evaluate_dpo(config: dict, adapters: list[Path], generation: Path, output_di
     输出
         返回 None，写出 metrics.json 与 scores.jsonl。
     """
+    validate_generation(config, [PROJECT_DIR / config["model"]["sft_adapter"], *adapters], generation)
+
     # --- 步骤一：建立一份 Base 加 SFT Reference，编码完整独立测试集 ---
-    base, tokenizer = load_dpo_base(config["model"], device)
+    base, tokenizer = load_causal_base(config["model"], device)
     # model = base + SFT adapter，在 PEFT 中挂载后默认名为 "default"
     model = PeftModel.from_pretrained(base, PROJECT_DIR / config["model"]["sft_adapter"]).to(device).eval()
     dataset, test = load_dpo_split(config, tokenizer, "test")

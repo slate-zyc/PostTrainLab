@@ -19,9 +19,9 @@ from peft import PeftModel, set_peft_model_state_dict
 from torch.nn.utils.rnn import pad_sequence     # 序列补齐
 from transformers import GenerationConfig
 
-from posttrainlab.dpo import adapter_snapshot
+from posttrainlab.modeling import adapter_snapshot
 from posttrainlab.ppo_loss import clipped_objective, generalized_advantages, terminal_rewards
-from posttrainlab.sft_data import TURN_END
+from posttrainlab.sft_data import TURN_END, fit_prompt as fit_prompt
 
 
 def stop_token_ids(tokenizer) -> list[int]:
@@ -34,20 +34,6 @@ def stop_token_ids(tokenizer) -> list[int]:
     """
     turn_end = tokenizer.convert_tokens_to_ids(TURN_END)
     return list(dict.fromkeys([turn_end, tokenizer.eos_token_id]))
-
-
-def fit_prompt(token_ids: list[int], budget: int) -> list[int]:
-    """为超长 Prompt 保留开头和结尾。
-
-    输入
-        token_ids 已套用聊天模板，budget 是为回答和结束标记预留空间后的可用长度。
-    输出
-        短输入完整保留。长输入保留题首指令、材料末尾与 Assistant 角色头。
-    """
-    if len(token_ids) <= budget:
-        return token_ids
-    head = budget // 2
-    return token_ids[:head] + token_ids[-(budget - head):]
 
 
 def pack_responses(

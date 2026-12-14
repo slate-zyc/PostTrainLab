@@ -16,6 +16,7 @@ from pathlib import Path
 
 import torch
 
+from posttrainlab.runs import training_run
 from posttrainlab.data.sources import PROJECT_DIR, read_yaml
 from posttrainlab.sft import train_sft
 
@@ -38,15 +39,24 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=-1)
     parser.add_argument("--train-file", type=Path)
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--resume-from-checkpoint", type=Path)
+    parser.add_argument("--save-steps", type=int, help="每隔指定的优化器步数保存检查点")
     args = parser.parse_args()
+    if args.save_steps is not None and args.save_steps < 1:
+        parser.error("--save-steps 必须为正整数")
+    resume = args.resume_from_checkpoint.resolve() if args.resume_from_checkpoint else None
 
     config = read_yaml(args.config)
     device = args.device
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
-    output_dir = args.output_dir or PROJECT_DIR / config["output_dir"] / stamp
-    train_sft(config, output_dir.resolve(), device, args.train_samples, args.eval_samples, args.max_steps, args.train_file)
+    output_dir = args.output_dir or (resume.parents[2] if resume else PROJECT_DIR / config["output_dir"] / stamp)
+    with training_run(output_dir.resolve()):
+        train_sft(
+            config, output_dir.resolve(), device, args.train_samples, args.eval_samples,
+            args.max_steps, args.train_file, resume, args.save_steps,
+        )
 
 
 if __name__ == "__main__":

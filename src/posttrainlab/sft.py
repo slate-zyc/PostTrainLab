@@ -26,6 +26,7 @@ from peft import LoraConfig, TaskType, get_peft_model   # 定义 LoRA 配置、�
 from transformers import AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq, Trainer, TrainingArguments, set_seed
 
 from posttrainlab.data.sources import PROJECT_DIR, write_json
+from posttrainlab.runs import runtime_info, trainer_directory
 from posttrainlab.sft_data import IGNORE_INDEX, load_sft_dataset
 
 matplotlib.use("Agg")  # 支持在无图形界面的机器上保存曲线（必须在 import pyplot 之前调用 use("Agg")）
@@ -44,6 +45,7 @@ def train_sft(
     eval_samples: int | None,
     max_steps: int,
     train_file: Path | None = None,
+    resume: Path | None = None, save_steps: int | None = None,
 ) -> None:
     """从预训练 Base 出发执行一次正式的 Completion-only LoRA SFT。
 
@@ -58,6 +60,8 @@ def train_sft(
     git_info = git_snapshot()   # 在训练前记录代码 commit 和工作区是否 dirty，便于复现
     model_config = config["model"]
     training = config["training"]
+    if max_steps == 1:
+        training = {**training, "warmup_steps": 0}  # 唯一一次更新使用非零学习率。
     data_config = config["data"]
     model_id = model_config["name_or_path"]
     revision = model_config["revision"]
@@ -93,7 +97,7 @@ def train_sft(
         torch.cuda.reset_peak_memory_stats()  # 从加载本轮模型前开始统计 CUDA 显存峰值
 
     base = AutoModelForCausalLM.from_pretrained(
-        model_id,           # 下载的模型在 C:\Users\dell\.cache\huggingface\hub\models--Qwen--Qwen2.5-0.5B
+        model_id,           # 权重由 Hugging Face Hub 缓存，缓存目录取决于本机环境。
         revision=revision,  # 复跑和重载 Adapter 时使用同一版本的 Base
         dtype=dtype,
         token=False,
@@ -132,8 +136,13 @@ def train_sft(
     #   因为 Seq2Seq 版本会正确处理 labels 的 padding（用 -100）
     # 注意：即使配置了 Batch Size 1，仍然需要一个能把样本整理为张量的 Collator。
 
+    plan = {
+        "config": config, "effective_training": training, "device": device,
+        "max_steps": max_steps, "save_steps": save_steps, "train": train_stats, "validation": eval_stats,
+    }
+    checkpoints = trainer_directory(output_dir, plan, resume)
     arguments = TrainingArguments(
-        output_dir=str(output_dir),     # checkpoint 保存目录
+        output_dir=str(checkpoints),     # checkpoint 保存目录
         **training,
         # seed、learning_rate、训练轮数 num_train_epochs、
         # batch 大小(per_device_train_batch_size、per_device_eval_batch_size)、
@@ -158,9 +167,11 @@ def train_sft(
         optim="adamw_torch",    # 默认使用这个，PyTorch 原生 AdamW
 
         # 验证与检查点
-        eval_strategy="epoch",  # 按轮数评估（还有 "step" 选项 + eval_steps）
-        eval_on_start=True,     # 更新前先测一次验证集，记录 未训练 Base + 随机 LoRA 的 loss 作为起点
-        save_strategy="epoch",  # 按轮数评估（还有 "step" 选项 + save_steps）
+        eval_strategy="steps" if save_steps else "epoch",
+        eval_steps=save_steps,
+        eval_on_start=resume is None,     # 更新前先测一次验证集，记录 未训练 Base + 随机 LoRA 的 loss 作为起点
+        save_strategy="steps" if save_steps else "epoch",
+        save_steps=save_steps or 500,
         save_total_limit=2,     # 最多保留 2 个 checkpoint（节省磁盘）
         load_best_model_at_end=True,        # 训练结束时载入验证损失最低的已保存检查点
         metric_for_best_model="eval_loss",  # 指定使用哪个指标判断模型的好坏
@@ -191,6 +202,10 @@ def train_sft(
         "started_at_utc": datetime.now(UTC).isoformat(),
         "config": config,
         "max_steps": max_steps,
+        "effective_training": training,
+        "runtime": runtime_info(device, dtype),
+        "checkpoint_dir": str(checkpoints),
+        "resumed_from": str(resume) if resume else None,
         "git": git_info,
         "data_version": manifest["version"],
         "data_sources": dataset_info["raw_sources"],
@@ -211,13 +226,13 @@ def train_sft(
 
     # --- 步骤 6: 执行训练和验证 ---
     started = perf_counter()
-    result = trainer.train()  # 执行梯度累积、参数更新及验证，最后加载最佳检查点
+    result = trainer.train(resume_from_checkpoint=str(resume) if resume else None)  # 执行梯度累积、参数更新及验证，最后加载最佳检查点
     elapsed = perf_counter() - started
 
     # --- 步骤 7: 保存最佳 Adapter、训练状态和损失曲线 ---
     adapter_dir = output_dir / "adapter"
     trainer.save_model(str(adapter_dir))  # 保存 LoRA 权重、Adapter 配置和 Tokenizer
-    trainer.save_state()  # 保存 trainer_state.json（含 log_history、best_metric、best_model_checkpoint、global_step 等）以及优化器/调度器状态（在 output_dir 下）。用于断点续训或事后分析。
+    trainer.save_state()  # 保存 trainer_state.json。可续训的优化器、调度器和随机状态由 checkpoint 保存。
 
     history = trainer.state.log_history
     # 训练后

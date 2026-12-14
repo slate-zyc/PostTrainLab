@@ -7,6 +7,7 @@
     含 input_ids、attention_mask、labels 的 Hugging Face Dataset 和统计记录。
 """
 
+from collections import defaultdict, deque
 from pathlib import Path
 from random import Random
 
@@ -127,3 +128,42 @@ def load_sft_dataset(
     }
     return Dataset.from_list(features), stats
     # 把 list[dict] 转成 Hugging Face Dataset，每个 dict 的键自动成为列（input_ids、attention_mask、labels）
+
+
+def fit_prompt(token_ids: list[int], budget: int) -> list[int]:
+    """为超长 Prompt 保留开头和结尾。
+
+    输入
+        token_ids 已套用聊天模板，budget 是为回答和结束标记预留空间后的可用长度。
+    输出
+        短输入完整保留。长输入保留题首指令、材料末尾与 Assistant 角色头。
+    """
+    if len(token_ids) <= budget:
+        return token_ids
+    head = budget // 2
+    return token_ids[:head] + token_ids[-(budget - head):]
+
+
+def sample_evaluation_rows(rows: list[dict], count: int, seed: int, stratified: bool = False) -> list[dict]:
+    """为同题生成选取固定测试行。
+
+    输入
+        rows 是清单中的 held-out SFT 记录，count 和 seed 控制抽样。
+        stratified 为真时按任务类别轮流取样，较小类别取尽后由其余类别补足。
+    输出
+        返回固定顺序的原始行，可用于正式生成和评测回查。
+    """
+    if not 0 < count <= len(rows):
+        raise ValueError(f"生成评测条数必须在 1 和 {len(rows)} 之间")
+    rng = Random(seed)
+    if not stratified:
+        return rng.sample(rows, count)
+    categories = defaultdict(deque)
+    for row in rng.sample(rows, len(rows)):
+        categories[row["metadata"]["task_category"]].append(row)
+    sampled = []
+    while len(sampled) < count:
+        for group in categories.values():
+            if group and len(sampled) < count:
+                sampled.append(group.popleft())
+    return sampled
