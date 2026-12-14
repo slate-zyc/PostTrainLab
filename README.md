@@ -6,6 +6,26 @@
 
 [实验总览](docs/RESULTS.md) · [架构](docs/ARCHITECTURE.md) · [复现指南](REPRODUCIBILITY.md) · [排错笔记](学习笔记.md#11-ppo-与-e5-排错复盘)
 
+## 训练与评测流程
+
+```mermaid
+flowchart LR
+    HF["固定版本的 Hugging Face 数据"] --> Clean["抽样、清洗和联合去重"]
+    Clean --> SFTData["SFT 对话"]
+    Clean --> Pref["偏好对与独立测试拆分"]
+    Base["冻结 Qwen2.5-0.5B"] --> SFT["Completion-only SFT"]
+    SFTData --> SFT
+    SFT --> RM["Reward Model：LoRA + score"]
+    SFT --> DPO["DPO：Policy + 冻结 Reference"]
+    SFT --> PPO["PPO：Policy + 冻结 Reference + Value"]
+    Pref --> RM
+    Pref --> DPO
+    Pref --> PPO
+    RM -->|"终点标量奖励"| PPO
+    DPO --> Eval["同题生成、偏好排序、GSM8K、Judge"]
+    PPO --> Eval
+```
+
 ## 核心实现
 
 | 模块 | 实现与代码入口 |
@@ -20,6 +40,8 @@
 首跑的 64 条训练回答全部达到 96 token 上限。检查生成记录后，定位到 `<|endoftext|>` 缺失于停止列表，且它与 Padding 共用 ID `151643`。修正后按首次命中停止标记的位置保留实际生成的 EOS，并屏蔽后续补位。正式复跑中 **15/64 条由 EOS 结束**，15 条均命中 `151643`。[排查过程](学习笔记.md#111-为什么-64-条回答全都用满了-96-个-token) · [复跑指标](docs/PPO_RESULTS.md#正式-ppo-训练复跑)
 
 ## 实验结果
+
+![E1–E5 实验总览](docs/assets/experiment_overview.png)
 
 | 对照 | 实测观察 |
 | --- | --- |
